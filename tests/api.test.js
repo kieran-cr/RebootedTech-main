@@ -1,3 +1,6 @@
+import { sendOrderMessage } from '../server/services/messages.js';
+import MessageDispatch from '../server/models/MessageDispatch.js';
+import Settings from '../server/models/Settings.js';
 import { before, after, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
@@ -23,7 +26,7 @@ before(async () => {
     server = app.listen(0); base = `http://127.0.0.1:${server.address().port}/api`;
 });
 after(async () => { await new Promise(resolve => server?.close(resolve)); await mongoose.disconnect(); await mongo?.stop(); });
-beforeEach(async () => { await Promise.all([BookingRequest.deleteMany({}), Appointment.deleteMany({}), Order.deleteMany({})]); });
+beforeEach(async () => { await Promise.all([BookingRequest.deleteMany({}), Appointment.deleteMany({}), Order.deleteMany({}), MessageDispatch.deleteMany({}), Settings.deleteMany({})]); });
 test('public booking appears in incoming requests and calendar without a second write', async () => {
     assert.equal((await call('/booking-requests', booking, null)).status, 201);
     const list = await (await call('/booking-requests')).json(); assert.equal(list.data[0].id, booking.id);
@@ -84,4 +87,54 @@ test('manual job retries create only one repair', async () => {
     assert.equal((await call('/orders', job)).status, 201);
     assert.equal((await call('/orders', job)).status, 200);
     assert.equal(await Order.countDocuments(), 1);
+});
+test('portal messages are appended once and preserve concurrent customer replies', async () => {
+    await Order.create({ id: 'RT-msg', customer: 'Customer', device: 'Phone', email: 'customer@example.com', notifications: [{ type: 'CUSTOMER_REPLY', text: 'Original reply', isRead: false }] });
+    const payload = { text: 'Your repair is underway.', channel: 'PORTAL', clientId: 'message-id-1' };
+    const [sent, reply] = await Promise.all([call('/orders/RT-msg/messages', payload), call('/customer/jobs/RT-msg/reply', { message: 'Thank you' }, customer)]);
+    assert.equal(sent.status, 200); assert.equal(reply.status, 200);
+    assert.equal((await call('/orders/RT-msg/messages', payload)).status, 200);
+    const saved = await Order.findOne({ id: 'RT-msg' });
+    assert.equal(saved.notifications.length, 3);
+    assert.equal(saved.notifications.filter(n => n.clientId === payload.clientId).length, 1);
+});
+test('archiving preserves history and customer reply restores the conversation', async () => {
+    await Order.create({ id: 'RT-msg', customer: 'Customer', device: 'Phone', email: 'customer@example.com', notifications: [{ type: 'PORTAL', text: 'Previous update' }] });
+    const archived = await (await call('/orders/RT-msg', { hideFromChat: true }, staff, 'PATCH')).json();
+    assert.equal(archived.notifications.length, 1);
+    await call('/customer/jobs/RT-msg/reply', { message: 'One more question' }, customer);
+    const saved = await Order.findOne({ id: 'RT-msg' });
+    assert.equal(saved.hideFromChat, false); assert.equal(saved.chatStatus, 'Open'); assert.equal(saved.notifications.length, 2);
+});
+test('staff notes and parts cost are excluded from customer APIs', async () => {
+    await Order.create({ id: 'RT-MSG', customer: 'Customer', device: 'Phone', email: 'customer@example.com', cost: 50, internalNotes: [{ text: 'Private staff handover' }] });
+    const jobs = await (await call('/customer/jobs', null, customer)).json();
+    const reply = await (await call('/customer/jobs/RT-MSG/reply', { message: 'Hello' }, customer)).json();
+    const tracked = await (await call('/orders/track/RT-MSG', null, null)).json();
+    for (const item of [jobs[0], reply, tracked]) { assert.equal(item.internalNotes, undefined); assert.equal(item.cost, undefined); }
+});
+test('missing SMS configuration returns an error without claiming or recording a send', async () => {
+    await Order.create({ id: 'RT-msg', customer: 'Customer', device: 'Phone', phone: '07700900000' });
+    const result = await call('/orders/RT-msg/messages', { text: 'Hello', channel: 'SMS', clientId: 'message-id-2' });
+    assert.equal(result.status, 400); assert.equal(await MessageDispatch.countDocuments(), 0);
+    assert.equal((await Order.findOne({ id: 'RT-msg' })).notifications.length, 0);
+});
+test('external sends are deduplicated and ambiguous failures are not retried automatically', async () => {
+    await Order.create({ id: 'RT-msg', customer: 'Customer', device: 'Phone', phone: '07700900000' });
+    let sends = 0;
+    const providers = { whatsAppConfigured: true, sendWhatsApp: async () => { sends++; }, sendSMS: async () => {} };
+    const body = { text: 'Your repair is ready', channel: 'WHATSAPP', clientId: 'message-id-3' };
+    await sendOrderMessage('RT-msg', body, providers); await sendOrderMessage('RT-msg', body, providers); assert.equal(sends, 1);
+    const failed = { ...body, clientId: 'message-id-4' };
+    const timeout = { ...providers, sendWhatsApp: async () => { sends++; throw new Error('Simulated network timeout'); } };
+    await assert.rejects(sendOrderMessage('RT-msg', failed, timeout), /could not be confirmed/);
+    await assert.rejects(sendOrderMessage('RT-msg', failed, timeout), /still processing/);
+    assert.equal(sends, 2); assert.equal((await Order.findOne({ id: 'RT-msg' })).notifications.length, 1);
+});
+test('collecting a repair records a stable collection date for revenue reports', async () => {
+    await Order.create({ id: 'RT-finance', customer: 'Customer', device: 'Phone' });
+    const collected = await (await call('/orders/RT-finance', { status: 'Collected' }, staff, 'PATCH')).json();
+    assert.ok(collected.collectedAt);
+    const edited = await (await call('/orders/RT-finance', { status: 'Collected', issue: 'Updated handover' }, staff, 'PATCH')).json();
+    assert.equal(edited.collectedAt, collected.collectedAt);
 });

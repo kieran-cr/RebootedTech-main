@@ -18,11 +18,13 @@ const OrderSchema = new mongoose.Schema({
     photo: { type: String }, // Base64 or URL
     gallery: [{ type: String }],
     fixedAt: { type: Date },
+    collectedAt: { type: Date },
     hideFromChat: { type: Boolean, default: false },
     isPinned: { type: Boolean, default: false },
     chatStatus: { type: String, default: 'Open' },
     chatColor: { type: String, default: '#ffffff' },
     notifications: [{
+        clientId: String,
         type: { type: String }, // SMS, Email, CUSTOMER_REPLY
         text: String,
         timestamp: String,

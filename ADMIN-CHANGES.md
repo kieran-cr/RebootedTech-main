@@ -23,3 +23,14 @@ Deploy the frontend and backend together. Ensure MongoDB has built the BookingRe
 For a read-only report of appointments in the last 14 days without a linked request/job, run `node server/scripts/audit-bookings.js` with the intended MONGODB_URI configured. Review the report before recovering anything: a manually entered replacement may already exist, and older orphan appointments may not contain enough device information to reconstruct the repair.
 
 Confirmation messaging retains the existing provider flow with a five-second outbound timeout. Tests do not send real SMS/WhatsApp messages. Existing third-party dependency audit warnings have not been addressed with breaking upgrades.
+
+## Revenue and messaging follow-up
+- Restored the dashboard's **Total revenue** card, showing all-time customer prices on collected repairs and opening Reports.
+- New collection dates keep future monthly/weekly revenue tied to collection rather than the original booking date. Older records without a collection date retain the previous booking-date fallback. Fixed weekly chart bar sizing and ambiguous weekday labels.
+- Replaced the admin and standalone inboxes with a shared responsive messaging workspace: search, unread/waiting/archive filters, per-customer session drafts and channel preferences, quick replies, multiline composition, private notes, photos, and repair/contact details.
+- Archiving now preserves history. New replies restore archived conversations. Message history is appended atomically, including inbound SMS, instead of replacing a browser snapshot.
+- New staff message endpoint supports portal, SMS and WhatsApp. External sends have durable duplicate-send protection through MessageDispatch's unique id index. Provider acceptance is not described as customer delivery; ambiguous failures are kept for review rather than automatically resent. No live provider messages were sent during development/testing.
+- Staff notes and parts cost are excluded from customer jobs/reply responses; staff notes are excluded from public tracking as well.
+- Inventory creation keeps the form on a failed save, uses larger unique references, and accepts prices with pence.
+
+Deploy both frontend and backend for this update; MessageDispatch's unique index is created/awaited before external sends. Browser tests use simulated conversations and providers, and API tests use a disposable database. The update has not been deployed to production from this checkout.

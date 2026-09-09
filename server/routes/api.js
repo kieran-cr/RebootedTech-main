@@ -1,3 +1,4 @@
+import { sendOrderMessage } from '../services/messages.js';
 import { saveBooking, bookingDayRange } from '../services/bookings.js';
 import express from 'express';
 const router = express.Router();
@@ -65,7 +66,7 @@ async function sendWasenderMessage(to, text) {
 
     const result = await response.text();
     if (!response.ok) {
-        throw new Error(`WasenderApi error: ${response.status} ${result}`);
+        throw Object.assign(new Error(`WasenderApi error: ${response.status} ${result}`), { definitive: response.status >= 400 && response.status < 500 && response.status !== 408 });
     }
 
     try {
@@ -177,7 +178,7 @@ router.get('/orders/track/:query', async (req, res) => {
                 { id: query },
                 { requestId: query }
             ]
-        }).select('-cost -notifications'); // Exclude sensitive fields
+        }).select('-cost -notifications -internalNotes'); // Exclude sensitive fields
 
         if (order) {
             res.json(order);
@@ -219,6 +220,10 @@ router.post('/orders', verifyToken, async (req, res) => {
 router.patch('/orders/:id', verifyToken, async (req, res) => {
     try {
         const updates = { ...req.body };
+        if (updates.status === 'Collected') {
+            const existing = await Order.findOne({ id: req.params.id }).select('collectedAt');
+            if (existing && !existing.collectedAt) updates.collectedAt = new Date();
+        }
         // Record when an order is marked as Fixed
         if (updates.status === 'Fixed') {
             updates.fixedAt = new Date();
@@ -243,6 +248,27 @@ router.delete('/orders/:id', verifyToken, async (req, res) => {
     } catch (err) {
         res.status(500).json({ message: err.message });
     }
+});
+
+// Append customer messages on the server; never replace a browser snapshot of history.
+router.post('/orders/:id/messages', verifyToken, async (req, res) => {
+    try {
+        const updated = await sendOrderMessage(req.params.id, req.body, {
+            whatsAppConfigured: !!WASENDER_API_KEY,
+            sendWhatsApp: sendWasenderMessage,
+            sendSMS: async (phone, text, settings) => {
+                let to = phone.replace(/[^0-9+]/g, '');
+                if (to.startsWith('0')) to = '+44' + to.slice(1);
+                const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${settings.twilioSid}/Messages.json`, {
+                    method: 'POST', signal: AbortSignal.timeout(10000),
+                    headers: { Authorization: 'Basic ' + Buffer.from(`${settings.twilioSid}:${settings.twilioAuthToken}`).toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: new URLSearchParams({ From: settings.twilioNumber, To: to, Body: text })
+                });
+                if (!response.ok) throw Object.assign(new Error('SMS provider rejected the message'), { definitive: response.status >= 400 && response.status < 500 && response.status !== 408 });
+            }
+        });
+        res.json(updated);
+    } catch (err) { res.status(err.status || 500).json({ message: err.message }); }
 });
 
 // Mark order notifications as read (Protected)
@@ -794,14 +820,11 @@ router.post('/webhooks/twilio', async (req, res) => {
         const order = await Order.findOne({ phone: { $regex: cleanFrom } });
 
         if (order) {
-            const history = order.notifications || [];
             await Order.findOneAndUpdate(
                 { id: order.id },
                 {
-                    $set: {
-                        notifications: [...history, { type: 'CUSTOMER_REPLY', text: Body, timestamp: new Date().toLocaleTimeString(), isRead: false }],
-                        hideFromChat: false  // Unhide when customer messages again
-                    }
+                    $push: { notifications: { type: 'CUSTOMER_REPLY', text: Body, timestamp: new Date().toISOString(), isRead: false } },
+                    $set: { hideFromChat: false, chatStatus: 'Open' }
                 }
             );
         }
@@ -913,13 +936,13 @@ router.post('/webhooks/wasender', async (req, res) => {
         const notification = {
             type: 'CUSTOMER_REPLY',
             text: String(messageText).trim(),
-            timestamp: new Date().toLocaleTimeString(),
+            timestamp: new Date().toISOString(),
             isRead: false
         };
 
         await Order.findOneAndUpdate(
             { id: order.id },
-            { $push: { notifications: notification }, $set: { hideFromChat: false } },
+            { $push: { notifications: notification }, $set: { hideFromChat: false, chatStatus: 'Open' } },
             { new: true }
         );
 
@@ -1101,7 +1124,7 @@ router.patch('/customer/me/password', verifyCustomerToken, async (req, res) => {
 // Get customer's jobs (orders matched by email)
 router.get('/customer/jobs', verifyCustomerToken, async (req, res) => {
     try {
-        const orders = await Order.find({ email: req.customer.email }).sort({ createdAt: -1 }).lean();
+        const orders = await Order.find({ email: req.customer.email }).select('-internalNotes -cost').sort({ createdAt: -1 }).lean();
         res.json(orders);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -1138,15 +1161,17 @@ router.post('/customer/jobs/:id/reply', verifyCustomerToken, async (req, res) =>
         const notification = {
             type: 'CUSTOMER_REPLY',
             text: message.trim(),
-            timestamp: new Date().toLocaleString(),
+            timestamp: new Date().toISOString(),
             isRead: false,
         };
         const updated = await Order.findOneAndUpdate(
             { id: req.params.id },
-            { $push: { notifications: notification } },
+            { $push: { notifications: notification }, $set: { hideFromChat: false, chatStatus: 'Open' } },
             { new: true }
         );
-        res.json(updated);
+        const visible = updated.toObject();
+        delete visible.internalNotes; delete visible.cost;
+        res.json(visible);
     } catch (err) {
         res.status(400).json({ message: err.message });
     }

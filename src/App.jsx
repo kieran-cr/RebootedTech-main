@@ -369,7 +369,8 @@ function App() {
                 body: JSON.stringify(newItem)
             });
             const saved = await res.json();
-            setInventory(prev => [...prev, saved]);
+            setInventory(prev => [...prev.filter(item => item.id !== saved.id), saved]);
+            return saved;
         } catch (err) {
             console.error("Failed to add inventory:", err);
             setDataError(err.message);
@@ -569,7 +570,8 @@ function App() {
                 </div>
             )}
             {view === 'standalone-comms' && isAuthenticated && (
-                <StandaloneComms 
+                <StandaloneComms
+                    user={currentUser}
                     orders={orders}
                     setOrders={setOrders}
                     businessSettings={businessSettings}

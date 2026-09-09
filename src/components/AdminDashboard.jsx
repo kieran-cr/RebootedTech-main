@@ -1,3 +1,4 @@
+import AdminMessages from './AdminMessages';
 import { checkedFetch } from '../lib/api';
 import { Wrench, Inbox, Plus, MessageSquare, CalendarDays, Package, Users, BarChart3, Settings, CheckCircle2, ArrowUpRight, RefreshCw } from 'lucide-react';
 import './AdminDashboard.css';
@@ -81,13 +82,12 @@ const AdminDashboard = ({
     const [selectedOrderId, setSelectedOrderId] = useState(null);
     const [showInvoice, setShowInvoice] = useState(false);
     const [replyText, setReplyText] = useState('');
-    const [isChatOpen, setIsChatOpen] = useState(false);
-    const [chatView, setChatView] = useState('messages'); // messages, presets, gallery
+    const inventoryReference = React.useRef(`INV${crypto.randomUUID()}`);
+    const [isAddingInventory, setIsAddingInventory] = useState(false);
     const [showAddInventory, setShowAddInventory] = useState(false);
     const [newItem, setNewItem] = useState({ item: '', category: 'Screens', stock: 0, cost: 0, price: 0 });
     const [editingItemId, setEditingItemId] = useState(null);
     const [tempPhone, setTempPhone] = useState('');
-    const [tempSmsBody, setTempSmsBody] = useState('');
     const [newPreset, setNewPreset] = useState({ label: '', text: '' });
     const [newWhatsAppPreset, setNewWhatsAppPreset] = useState({ label: '', text: '' });
     const [isEditingPresets, setIsEditingPresets] = useState(false);
@@ -111,8 +111,6 @@ const AdminDashboard = ({
     const [whatsAppError, setWhatsAppError] = useState(null);
     const [isTestingWasender, setIsTestingWasender] = useState(false);
     const [wasenderTestStatus, setWasenderTestStatus] = useState(null);
-    const [chatUseWhatsApp, setChatUseWhatsApp] = useState(true);
-    const [chatFilter, setChatFilter] = useState('All');
 
     useEffect(() => {
         if (activeTab === 'calendar') {
@@ -159,32 +157,7 @@ const AdminDashboard = ({
     );
 
     React.useEffect(() => {
-        if (!selectedOrderId) return;
-        const order = ordersRef.current.find(o => o.id === selectedOrderId);
-        if (!order) return;
-
-        setTempPhone(order.phone || '');
-
-        const hasUnread = (order.notifications || []).some(n => n.type === 'CUSTOMER_REPLY' && n.isRead === false);
-        if (!hasUnread) return;
-
-        // Optimistically mark as read in local state immediately so badge clears on click
-        setOrders(prev => prev.map(o =>
-            o.id === selectedOrderId
-                ? { ...o, notifications: (o.notifications || []).map(n => n.type === 'CUSTOMER_REPLY' ? { ...n, isRead: true } : n) }
-                : o
-        ));
-
-        // Persist to DB in the background
-        fetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/orders/${selectedOrderId}/mark-read`, {
-            method: 'PATCH',
-            headers: { 'Authorization': `Bearer ${localStorage.getItem('rebooted_token')}` }
-        }).catch(err => console.error('Failed to persist mark-read:', err));
-
-    }, [selectedOrderId]);
-
-    React.useEffect(() => {
-        if (!selectedOrderId || activeTab !== 'chat' || typeof onRefresh !== 'function') return;
+        if (activeTab !== 'chat' || typeof onRefresh !== 'function') return;
 
         const refreshInterval = setInterval(() => {
             onRefresh();
@@ -396,7 +369,7 @@ const AdminDashboard = ({
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
     const stats = {
-        totalRevenue: orders.filter(o => o.status === 'Collected').reduce((sum, o) => sum + (o.price || 0), 0),
+        totalRevenue: orders.filter(o => o.status === 'Collected').reduce((sum, o) => sum + (Number(o.price) || 0), 0),
         activeJobs: orders.filter(o => o.status !== 'Collected').length,
         fixedToday: orders.filter(o => {
             if (o.status !== 'Fixed' && o.status !== 'Collected') return false;
@@ -430,20 +403,25 @@ const AdminDashboard = ({
         setGlobalSearchResults(term ? { orders: orders.filter(matches), bookingRequests: bookingRequests.filter(matches) } : null);
     };
 
-    const handleAddInventory = (e) => {
+    const handleAddInventory = async (e) => {
         e.preventDefault();
-        if (!newItem.item) return;
+        if (isAddingInventory || !newItem.item.trim()) return;
+        setIsAddingInventory(true);
         const newPart = {
-            id: `INV${Math.floor(Math.random() * 900) + 100}`,
+            id: inventoryReference.current,
             item: newItem.item,
             category: newItem.category,
             stock: Number(newItem.stock),
             cost: Number(newItem.cost),
             price: Number(newItem.price)
         };
-        onAddInventory(newPart);
-        setShowAddInventory(false);
-        setNewItem({ item: '', category: 'Screens', stock: 0, cost: 0, price: 0 });
+        try {
+            const saved = await onAddInventory(newPart);
+            if (!saved) return;
+            inventoryReference.current = `INV${crypto.randomUUID()}`;
+            setShowAddInventory(false);
+            setNewItem({ item: '', category: 'Screens', stock: 0, cost: 0, price: 0 });
+        } finally { setIsAddingInventory(false); }
     };
 
     const handleDeleteInventory = (itemId) => {
@@ -456,105 +434,12 @@ const AdminDashboard = ({
         onUpdateInventory(itemId, { [field]: Number(value) || value });
     };
 
-    const handleSendPush = async (orderId, message) => {
-        try {
-            const res = await checkedFetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/notify/${orderId}`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('rebooted_token')}`
-                },
-                body: JSON.stringify({ message })
-            });
-            const data = await res.json();
-            if (data.success) {
-                alert(`pushed to ${data.count} devices!`);
-                return true;
-            } else {
-                alert(`Push failed: ${data.message}`);
-                return false;
-            }
-        } catch (err) {
-            console.error("Push failed:", err);
-            return false;
-        }
-    };
-
-    const handleSendTwilioSMS = async (to, body) => {
-        const { twilioSid, twilioAuthToken, twilioNumber } = businessSettings;
-
-        if (!twilioSid || !twilioAuthToken || !twilioNumber) {
-            return false;
-        }
-
-        try {
-            const response = await checkedFetch(`https://api.twilio.com/2010-04-01/Accounts/${twilioSid}/Messages.json`, {
-                method: 'POST',
-                headers: {
-                    'Authorization': 'Basic ' + btoa(`${twilioSid}:${twilioAuthToken}`),
-                    'Content-Type': 'application/x-www-form-urlencoded'
-                },
-                body: new URLSearchParams({
-                    From: twilioNumber,
-                    To: to,
-                    Body: body
-                })
-            });
-
-            if (response.ok) {
-                console.log("SMS sent successfully!");
-                return true;
-            } else {
-                const errorData = await response.json();
-                console.error("Twilio API error:", errorData);
-                return false;
-            }
-        } catch (error) {
-            console.error("Request failed:", error);
-            return false;
-        }
-    };
-
-    const handleSendOrderWhatsApp = async (order, body) => {
-        if (!order?.phone || !body?.trim()) return false;
-
-        try {
-            const res = await checkedFetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/wasender/send`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('rebooted_token')}`
-                },
-                body: JSON.stringify({ phone: order.phone, text: body })
-            });
-            const result = await res.json();
-            if (!res.ok) {
-                console.error('Wasender send failed:', result);
-                return false;
-            }
-
-            const history = order.notifications || [];
-            onUpdateOrder(order.id, {
-                notifications: [...history, {
-                    type: 'WHATSAPP',
-                    text: body,
-                    timestamp: new Date().toLocaleTimeString(),
-                    isRead: true
-                }]
-            });
-            return true;
-        } catch (err) {
-            console.error('Failed to send Wasender message:', err);
-            return false;
-        }
-    };
-
     return (
-        <div className="admin-workspace container animate-fade-in" style={{ paddingBottom: '5rem' }}>
+        <div className={`admin-workspace container animate-fade-in ${activeTab === 'chat' ? 'is-messaging' : ''}`} style={{ paddingBottom: '5rem' }}>
             <aside className="admin-sidebar">
                 <a className="admin-brand" href="/admin"><img src={logo} alt="Rebooted Tech" /><span>REBOOTED<span>Repair workspace</span></span></a>
                 <div className="admin-nav-label">WORKSPACE</div>
-                <nav aria-label="Admin navigation">{navItems.map(([id, label, Icon]) => <button key={id} className={activeTab === id ? 'active' : ''} aria-current={activeTab === id ? 'page' : undefined} onClick={() => { setActiveTab(id); setSearchTerm(''); setFilterCategory('All'); setActionError(''); }}><Icon size={18} /><span>{label}</span>{id === 'requests' && bookingRequests.length > 0 && <b>{bookingRequests.length}</b>}{id === 'quotes' && quotes?.length > 0 && <b>{quotes.length}</b>}</button>)}</nav>
+                <nav aria-label="Admin navigation">{navItems.map(([id, label, Icon]) => <button key={id} className={activeTab === id ? 'active' : ''} aria-current={activeTab === id ? 'page' : undefined} onClick={() => { setActiveTab(id); setSearchTerm(''); setFilterCategory('All'); setActionError(''); }}><Icon size={18} /><span>{label}</span>{id === 'requests' && bookingRequests.length > 0 && <b>{bookingRequests.length}</b>}{id === 'quotes' && quotes?.length > 0 && <b>{quotes.length}</b>}{id === 'chat' && orders.some(o => (o.notifications || []).some(n => n.type === 'CUSTOMER_REPLY' && !n.isRead)) && <b>{orders.reduce((count, o) => count + (o.notifications || []).filter(n => n.type === 'CUSTOMER_REPLY' && !n.isRead).length, 0)}</b>}</button>)}</nav>
                 <div className="admin-sidebar-footer"><span className="admin-avatar">{(user?.displayName || 'A').slice(0, 1)}</span><div>{user?.displayName || 'Administrator'}<small>Staff workspace</small></div></div>
             </aside>
             <header className="admin-topbar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem', flexWrap: 'wrap', gap: '1.5rem' }}>
@@ -590,16 +475,18 @@ const AdminDashboard = ({
             </header>
 
             {(dataError || actionError) && <div className="admin-error" role="alert"><span>{actionError || dataError}</span><button className="btn" onClick={() => { setActionError(''); onRefresh(); }}>Retry refresh</button></div>}
-            <section className="admin-page-heading"><div><p className="admin-eyebrow">REPAIR OPERATIONS</p><h1>{currentPage[1]}</h1><p>{currentPage[3]}</p></div><button className="btn btn-primary" onClick={() => setActiveTab('new-job')}><Plus size={17} /> New repair</button></section>
+            {activeTab !== 'chat' && <><section className="admin-page-heading"><div><p className="admin-eyebrow">REPAIR OPERATIONS</p><h1>{currentPage[1]}</h1><p>{currentPage[3]}</p></div><button className="btn btn-primary" onClick={() => setActiveTab('new-job')}><Plus size={17} /> New repair</button></section>
             <div className="admin-metrics">
                 {[
                     ['Incoming bookings', bookingRequests.length, 'Awaiting your review', 'requests', Inbox],
                     ['Active repairs', stats.activeJobs, 'In your workshop', 'orders', Wrench],
                     ['Ready for collection', orders.filter(o => ['Fixed', 'Awaiting Collection'].includes(o.status)).length, 'Ready to return to customers', 'orders', CheckCircle2],
-                    ['Quote enquiries', quotes?.length || 0, 'Follow up with customers', 'quotes', MessageSquare]
+                    ['Total revenue', new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' }).format(stats.totalRevenue), 'Collected repairs · all time', 'analytics', BarChart3]
                 ].map(([label, value, detail, tab, Icon]) => <button className="admin-metric" key={label} onClick={() => { setActiveTab(tab); setSearchTerm(''); setFilterCategory(label === 'Ready for collection' ? 'Ready' : 'All'); }}><div><span>{label}</span><Icon size={18} /></div><strong>{value}</strong><small>{detail}<ArrowUpRight size={14} /></small></button>)}
             </div>
             {bookingRequests.length > 0 && activeTab !== 'requests' && <button className="admin-incoming" onClick={() => setActiveTab('requests')}><Inbox size={20} /><span><strong>{bookingRequests.length} incoming booking{bookingRequests.length === 1 ? '' : 's'} to review</strong><small>Customer submissions are saved here before you approve them as repair jobs.</small></span><ArrowUpRight size={20} /></button>}
+
+            </>}
 
             {/* Notifications Area */}
             {notifications.length > 0 && (
@@ -658,6 +545,7 @@ const AdminDashboard = ({
                 </div>
             )}
 
+            {activeTab !== 'chat' && <>
             {/* Global Search All Jobs */}
             <div className="glass animate-fade-in" style={{ padding: '1rem 1.5rem', marginBottom: '1.5rem', position: 'relative', zIndex: 50 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
@@ -828,6 +716,7 @@ const AdminDashboard = ({
                 </div>
             )}
 
+            </>}
             {activeTab === 'new-job' && (
                 <div className="glass animate-fade-in" style={{ padding: '0', overflow: 'hidden' }}>
                     <div style={{ padding: '2rem 2rem 1rem', borderBottom: '1px solid var(--border)' }}>
@@ -1420,549 +1309,7 @@ const AdminDashboard = ({
                 </div>
             )}
 
-            {activeTab === 'chat' && (
-                <div className="animate-fade-in" style={{ height: '70vh', display: 'grid', gridTemplateColumns: 'minmax(250px, 1fr) 2fr', gap: '2rem' }}>
-
-                    {/* Active Threads List */}
-                    <div className="glass" style={{ padding: '0', overflowY: 'hidden', display: 'flex', flexDirection: 'column' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '1.5rem 1.5rem 0.5rem' }}>
-                            <h3 style={{ fontSize: '1.1rem', margin: 0 }}>Active Queries</h3>
-                            <button 
-                                onClick={() => window.open('/support-inbox', '_blank')}
-                                className="btn" 
-                                style={{ padding: '0.4rem 0.8rem', fontSize: '0.75rem', background: 'var(--primary)', color: 'white', border: 'none', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
-                            >
-                                🌟 Open Liquid Inbox
-                            </button>
-                        </div>
-                        <div style={{ padding: '0 1.5rem 0.5rem', margin: 0, fontSize: '0.8rem', opacity: 0.6 }}>Select a thread to view & reply</div>
-                        <div style={{ padding: '0 1.5rem 1rem' }}>
-                            <select 
-                                value={chatFilter}
-                                onChange={(e) => setChatFilter(e.target.value)}
-                                className="input" 
-                                style={{ width: '100%', padding: '0.5rem', fontSize: '0.8rem', background: 'var(--bg-subtle)' }}
-                            >
-                                <option value="All">All Statuses</option><option value="Ready">Ready for collection</option>
-                                <option value="Open">Open</option>
-                                <option value="Important">Important</option>
-                                <option value="In Progress">In Progress</option>
-                                <option value="Waiting Customer">Waiting Customer</option>
-                            </select>
-                        </div>
-                        <div style={{ padding: '0 1rem 1rem', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                            {orders
-                                .filter(o => (o.notifications || []).length >= 0 && !o.hideFromChat)
-                                .filter(o => chatFilter === 'All' || (o.chatStatus || 'Open') === chatFilter)
-                                .sort((a, b) => {
-                                    // Pinned items always on top
-                                    if (a.isPinned && !b.isPinned) return -1;
-                                    if (!a.isPinned && b.isPinned) return 1;
-
-                                    // Sort orders with unread messages first
-                                    const aUnread = (a.notifications || []).filter(n => n.type === 'CUSTOMER_REPLY' && n.isRead === false).length;
-                                    const bUnread = (b.notifications || []).filter(n => n.type === 'CUSTOMER_REPLY' && n.isRead === false).length;
-                                    if (bUnread > 0 && aUnread === 0) return 1;
-                                    if (aUnread > 0 && bUnread === 0) return -1;
-                                    return 0;
-                                })
-                                .map(order => {
-                                    const hasMsgs = (order.notifications || []).length > 0;
-                                    const unreadCount = (order.notifications || []).filter(n => n.type === 'CUSTOMER_REPLY' && n.isRead === false).length;
-                                    const hasUnread = unreadCount > 0;
-                                    return (
-                                        <div
-                                            key={order.id}
-                                            className="btn glass"
-                                            style={{
-                                                textAlign: 'left',
-                                                padding: '1rem',
-                                                border: hasUnread ? '2px solid #ef4444' : (selectedOrderId === order.id ? '2px solid var(--primary)' : '1px solid var(--border)'),
-                                                background: hasUnread ? 'rgba(239, 68, 68, 0.05)' : (selectedOrderId === order.id ? 'rgba(74, 222, 128, 0.05)' : 'transparent'),
-                                                opacity: hasMsgs || hasUnread ? 1 : 0.7,
-                                                position: 'relative'
-                                            }}
-                                            onClick={() => setSelectedOrderId(order.id)}
-                                        >
-                                            {/* Archive/Hide button */}
-                                            <button
-                                                onClick={async (e) => {
-                                                    e.stopPropagation();
-                                                    if (window.confirm(`Clear all messages and remove ${order.customer} from this list?`)) {
-                                                        try {
-                                                            // Clear notifications first
-                                                            await checkedFetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/orders/${order.id}/notifications`, {
-                                                                method: 'DELETE',
-                                                                headers: {
-                                                                    'Authorization': `Bearer ${localStorage.getItem('rebooted_token')}`
-                                                                }
-                                                            });
-                                                            // Then hide from chat
-                                                            await checkedFetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/orders/${order.id}`, {
-                                                                method: 'PATCH',
-                                                                headers: {
-                                                                    'Content-Type': 'application/json',
-                                                                    'Authorization': `Bearer ${localStorage.getItem('rebooted_token')}`
-                                                                },
-                                                                body: JSON.stringify({ hideFromChat: true, notifications: [] })
-                                                            });
-                                                            // Update local state
-                                                            setOrders(prev => prev.map(o => o.id === order.id ? { ...o, hideFromChat: true, notifications: [] } : o));
-                                                            if (selectedOrderId === order.id) {
-                                                                setSelectedOrderId(null);
-                                                            }
-                                                        } catch (err) {
-                                                            console.error("Failed to archive conversation:", err);
-                                                        }
-                                                    }
-                                                }}
-                                                style={{
-                                                    position: 'absolute',
-                                                    top: '4px',
-                                                    right: '4px',
-                                                    width: '20px',
-                                                    height: '20px',
-                                                    borderRadius: '50%',
-                                                    border: 'none',
-                                                    background: 'var(--bg-subtle)',
-                                                    color: 'var(--text-muted)',
-                                                    cursor: 'pointer',
-                                                    fontSize: '0.7rem',
-                                                    display: 'flex',
-                                                    alignItems: 'center',
-                                                    justifyContent: 'center',
-                                                    opacity: 0.6,
-                                                    transition: 'all 0.2s'
-                                                }}
-                                                title="Clear & remove from list"
-                                                onMouseEnter={(e) => { e.target.style.opacity = '1'; e.target.style.background = '#fee2e2'; e.target.style.color = '#dc2626'; }}
-                                                onMouseLeave={(e) => { e.target.style.opacity = '0.6'; e.target.style.background = 'var(--bg-subtle)'; e.target.style.color = 'var(--text-muted)'; }}
-                                            >
-                                                ✕
-                                            </button>
-                                            {hasUnread && (
-                                                <span style={{
-                                                    position: 'absolute',
-                                                    top: '-6px',
-                                                    left: '-6px',
-                                                    background: '#ef4444',
-                                                    color: 'white',
-                                                    borderRadius: '50%',
-                                                    minWidth: '20px',
-                                                    height: '20px',
-                                                    display: 'flex',
-                                                    alignItems: 'center',
-                                                    justifyContent: 'center',
-                                                    fontSize: '0.7rem',
-                                                    fontWeight: '700',
-                                                    border: '2px solid white',
-                                                    animation: 'pulse 2s infinite'
-                                                }}>
-                                                    {unreadCount}
-                                                </span>
-                                            )}
-                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px', paddingRight: '20px' }}>
-                                                <div style={{ fontWeight: '800', fontSize: '0.85rem', color: hasUnread ? '#ef4444' : (selectedOrderId === order.id ? 'var(--primary)' : 'var(--text-main)'), display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                                                    {order.isPinned && <span title="Pinned">📌</span>}
-                                                    {order.chatColor && order.chatColor !== '#ffffff' && (
-                                                        <span title={order.chatStatus} style={{ width: '10px', height: '10px', borderRadius: '50%', backgroundColor: order.chatColor, display: 'inline-block', flexShrink: 0 }}></span>
-                                                    )}
-                                                    {order.customer}
-                                                </div>
-                                                <div style={{ fontSize: '0.65rem', padding: '2px 6px', background: 'var(--bg-subtle)', borderRadius: '4px' }}>{order.id}</div>
-                                            </div>
-                                            <div style={{ fontSize: '0.75rem', opacity: 0.6, marginBottom: '0.5rem' }}>{order.device}</div>
-                                            <div style={{ fontSize: '0.8rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: hasUnread ? '#ef4444' : 'var(--text-muted)', fontWeight: hasUnread ? '600' : '400' }}>
-                                                {hasMsgs ? (order.notifications.slice(-1)[0].text) : 'No messages yet'}
-                                            </div>
-                                        </div>
-                                    );
-                                })}
-                        </div>
-                    </div>
-
-                    {/* Chat Window */}
-                    <div className="glass" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-                        {selectedOrderId ? (() => {
-                            const order = orders.find(o => o.id === selectedOrderId);
-                            if (!order) return <div style={{ padding: '3rem', textAlign: 'center', opacity: 0.5 }}>Select an order to view chat details</div>;
-
-                            return (
-                                <>
-                                    <div style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid var(--border)', background: 'white', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                                            <div>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', mb: '0.25rem' }}>
-                                                    <h3 style={{ margin: 0, fontSize: '1.4rem' }}>{order.customer}</h3>
-                                                    <span style={{ fontSize: '0.75rem', padding: '2px 8px', borderRadius: '12px', background: 'var(--bg-subtle)', border: '1px solid var(--border)', fontWeight: '600' }}>#{order.id}</span>
-                                                </div>
-                                                <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
-                                                    {order.device} • <span style={{ color: 'var(--primary)', fontWeight: '600' }}>{order.status}</span>
-                                                </div>
-                                                {order.issue && (
-                                                    <div style={{ marginTop: '0.5rem', display: 'inline-flex', alignItems: 'flex-start', gap: '0.4rem', background: 'rgba(255,107,0,0.08)', border: '1px solid rgba(255,107,0,0.2)', borderRadius: '8px', padding: '0.35rem 0.7rem' }}>
-                                                        <span style={{ fontSize: '0.8rem' }}>🔧</span>
-                                                        <span style={{ fontSize: '0.82rem', fontWeight: '600', lineHeight: 1.4, color: 'var(--text-main)' }}>{order.issue}</span>
-                                                    </div>
-                                                )}
-                                            </div>
-                                            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                                                <input
-                                                    type="color"
-                                                    value={order.chatColor || '#ffffff'}
-                                                    onChange={(e) => onUpdateOrder(selectedOrderId, { chatColor: e.target.value })}
-                                                    style={{ width: '32px', height: '32px', padding: 0, border: 'none', borderRadius: '4px', cursor: 'pointer', background: 'transparent' }}
-                                                    title="Color Code"
-                                                />
-                                                <select
-                                                    value={order.chatStatus || 'Open'}
-                                                    onChange={(e) => onUpdateOrder(selectedOrderId, { chatStatus: e.target.value })}
-                                                    className="input glass"
-                                                    style={{ padding: '0.4rem 0.5rem', fontSize: '0.8rem', maxWidth: '140px', margin: 0 }}
-                                                >
-                                                    <option value="Open">Open</option>
-                                                    <option value="Important">Important</option>
-                                                    <option value="In Progress">In Progress</option>
-                                                    <option value="Waiting Customer">Waiting Customer</option>
-                                                </select>
-                                                <button
-                                                    onClick={() => onUpdateOrder(selectedOrderId, { isPinned: !order.isPinned })}
-                                                    className="btn glass"
-                                                    style={{ padding: '0.4rem', fontSize: '1rem', background: order.isPinned ? 'rgba(234, 179, 8, 0.2)' : 'transparent', border: order.isPinned ? '1px solid #eab308' : '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                                                    title={order.isPinned ? "Unpin thread" : "Pin thread"}
-                                                >
-                                                    📌
-                                                </button>
-                                                <div style={{ width: '1px', height: '24px', background: 'var(--border)', margin: '0 0.25rem' }}></div>
-                                                <button
-                                                    onClick={async () => {
-                                                        if (window.confirm('Clear all messages for this order? This cannot be undone.')) {
-                                                            try {
-                                                                const res = await checkedFetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/orders/${selectedOrderId}/notifications`, {
-                                                                    method: 'DELETE',
-                                                                    headers: {
-                                                                        'Authorization': `Bearer ${localStorage.getItem('rebooted_token')}`
-                                                                    }
-                                                                });
-                                                                if (res.ok) {
-                                                                    const updatedOrder = await res.json();
-                                                                    setOrders(prev => prev.map(o => o.id === selectedOrderId ? { ...o, notifications: [] } : o));
-                                                                }
-                                                            } catch (err) {
-                                                                console.error("Failed to clear messages:", err);
-                                                            }
-                                                        }
-                                                    }}
-                                                    className="btn"
-                                                    style={{ padding: '0.5rem 0.8rem', fontSize: '0.8rem', background: '#fee2e2', color: '#dc2626', border: '1px solid #fca5a5' }}
-                                                    title="Clear all messages"
-                                                >
-                                                    🗑️ Clear
-                                                </button>
-                                                <button
-                                                    onClick={() => { setSelectedOrderId(null); setActiveTab('orders'); }}
-                                                    className="btn glass"
-                                                    style={{ padding: '0.5rem 0.8rem', fontSize: '0.8rem' }}
-                                                >
-                                                    ← Back to Orders
-                                                </button>
-                                            </div>
-                                        </div>
-
-                                        <div style={{ display: 'flex', gap: '0.5rem', borderTop: '1px solid var(--border)', paddingTop: '1rem' }}>
-                                            <button onClick={() => setChatView('messages')} style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', borderRadius: '6px', border: 'none', background: chatView === 'messages' ? 'var(--primary)' : 'transparent', color: chatView === 'messages' ? 'white' : 'var(--text-main)', cursor: 'pointer', fontWeight: '600', transition: 'all 0.2s' }}>💬 Comms</button>
-                                            <button onClick={() => setChatView('presets')} style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', borderRadius: '6px', border: 'none', background: chatView === 'presets' ? 'var(--primary)' : 'transparent', color: chatView === 'presets' ? 'white' : 'var(--text-main)', cursor: 'pointer', fontWeight: '600', transition: 'all 0.2s' }}>⚡ Presets</button>
-                                            <button onClick={() => setChatView('gallery')} style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', borderRadius: '6px', border: 'none', background: chatView === 'gallery' ? 'var(--primary)' : 'transparent', color: chatView === 'gallery' ? 'white' : 'var(--text-main)', cursor: 'pointer', fontWeight: '600', transition: 'all 0.2s' }}>🖼️ Photos</button>
-                                            <button onClick={() => setChatView('notes')} style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', borderRadius: '6px', border: 'none', background: chatView === 'notes' ? '#7c3aed' : 'transparent', color: chatView === 'notes' ? 'white' : 'var(--text-main)', cursor: 'pointer', fontWeight: '600', transition: 'all 0.2s', position: 'relative' }}>
-                                                🔒 Notes
-                                                {(order.internalNotes || []).length > 0 && (
-                                                    <span style={{ position: 'absolute', top: '-4px', right: '-4px', background: '#7c3aed', color: 'white', borderRadius: '50%', width: '16px', height: '16px', fontSize: '0.6rem', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: '800', border: '2px solid white' }}>{(order.internalNotes || []).length}</span>
-                                                )}
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    {/* Main Content Area */}
-                                    <div style={{ flex: 1, backgroundColor: 'var(--bg-subtle)', overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
-
-                                        {/* VIEW: MESSAGES */}
-                                        {chatView === 'messages' && (
-                                            <>
-                                                <div style={{ flex: 1, padding: '2rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                                                    {(order.notifications || []).length === 0 && (
-                                                        <div style={{ textAlign: 'center', margin: '2rem 0', opacity: 0.4 }}>
-                                                            <div style={{ fontSize: '3rem', marginBottom: '1rem' }}>💬</div>
-                                                            <p>No conversation history yet.</p>
-                                                        </div>
-                                                    )}
-                                                    {(order.notifications || []).map((msg, i) => {
-                                                        const isStaff = msg.type !== 'CUSTOMER_REPLY';
-                                                        return (
-                                                            <div key={i} style={{
-                                                                alignSelf: isStaff ? 'flex-end' : 'flex-start',
-                                                                maxWidth: '75%',
-                                                                display: 'flex',
-                                                                flexDirection: 'column',
-                                                                alignItems: isStaff ? 'flex-end' : 'flex-start',
-                                                                marginBottom: '0.5rem'
-                                                            }}>
-                                                                <div style={{
-                                                                    padding: '1rem 1.25rem',
-                                                                    borderRadius: isStaff ? '24px 24px 4px 24px' : '24px 24px 24px 4px',
-                                                                    fontSize: '0.95rem',
-                                                                    lineHeight: '1.4',
-                                                                    letterSpacing: '-0.01em',
-                                                                    background: isStaff ? 'linear-gradient(135deg, #007AFF 0%, #5856D6 100%)' : 'rgba(255, 255, 255, 0.65)',
-                                                                    color: isStaff ? 'white' : '#1c1c1e',
-                                                                    backdropFilter: 'blur(20px) saturate(180%)',
-                                                                    WebkitBackdropFilter: 'blur(20px) saturate(180%)',
-                                                                    boxShadow: isStaff 
-                                                                        ? '0 8px 32px rgba(0, 122, 255, 0.25), inset 0 1px 1px rgba(255, 255, 255, 0.4)' 
-                                                                        : '0 8px 32px rgba(0, 0, 0, 0.05), inset 0 1px 1px rgba(255, 255, 255, 0.8)',
-                                                                    border: isStaff ? '1px solid rgba(255, 255, 255, 0.1)' : '1px solid rgba(255, 255, 255, 0.4)',
-                                                                    position: 'relative',
-                                                                    zIndex: 1
-                                                                }}>
-                                                                    {msg.text}
-                                                                </div>
-                                                                <div style={{ 
-                                                                    fontSize: '0.7rem', 
-                                                                    marginTop: '6px', 
-                                                                    opacity: 0.6,
-                                                                    padding: '0 8px',
-                                                                    fontWeight: '500'
-                                                                }}>
-                                                                    {isStaff ? 'Staff Sent' : 'Customer Reply'} • {msg.timestamp}
-                                                                </div>
-                                                            </div>
-                                                        );
-                                                    })}
-                                                </div>
-
-                                                <div style={{ padding: '1.5rem', borderTop: '1px solid var(--border)', background: 'white' }}>
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
-                                                        <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Send via:</span>
-                                                        <button
-                                                            className="btn glass"
-                                                            style={{ padding: '0.5rem 0.9rem', fontSize: '0.85rem', borderColor: chatUseWhatsApp ? 'var(--primary)' : 'var(--border)', color: chatUseWhatsApp ? 'var(--primary)' : 'var(--text-main)' }}
-                                                            onClick={() => setChatUseWhatsApp(true)}
-                                                        >
-                                                            WhatsApp
-                                                        </button>
-                                                        <button
-                                                            className="btn glass"
-                                                            style={{ padding: '0.5rem 0.9rem', fontSize: '0.85rem', borderColor: !chatUseWhatsApp ? 'var(--primary)' : 'var(--border)', color: !chatUseWhatsApp ? 'var(--primary)' : 'var(--text-main)' }}
-                                                            onClick={() => setChatUseWhatsApp(false)}
-                                                        >
-                                                            SMS
-                                                        </button>
-                                                        {!businessSettings.wasenderConfigured && (
-                                                            <span style={{ fontSize: '0.8rem', color: '#f97316' }}>Wasender is not configured. SMS will be used.</span>
-                                                        )}
-                                                    </div>
-                                                    <div style={{ display: 'flex', gap: '1rem' }}>
-                                                        <input
-                                                            type="text"
-                                                            placeholder={`Message ${order.customer}...`}
-                                                            value={tempSmsBody}
-                                                            onChange={(e) => setTempSmsBody(e.target.value)}
-                                                            style={{ flex: 1, padding: '1rem', borderRadius: '8px', border: '1px solid var(--border)', outline: 'none', background: 'var(--bg-subtle)', color: 'var(--text-main)', fontSize: '1rem' }}
-                                                            onKeyPress={(e) => {
-                                                                if (e.key === 'Enter') {
-                                                                    const btn = e.target.nextSibling;
-                                                                    if (btn) btn.click();
-                                                                }
-                                                            }}
-                                                        />
-                                                        <button
-                                                            className="btn btn-primary"
-                                                            style={{ padding: '0 1.5rem', fontSize: '1.2rem' }}
-                                                            onClick={async () => {
-                                                                if (!tempSmsBody.trim()) return;
-                                                                let success = false;
-                                                                if (chatUseWhatsApp && businessSettings.wasenderConfigured) {
-                                                                    success = await handleSendOrderWhatsApp(order, tempSmsBody);
-                                                                    if (success) {
-                                                                        setTempSmsBody('');
-                                                                    }
-                                                                } else {
-                                                                    success = await handleSendTwilioSMS(order.phone, tempSmsBody);
-                                                                    if (success) {
-                                                                        const history = order.notifications || [];
-                                                                        onUpdateOrder(order.id, { notifications: [...history, { type: 'SMS', text: tempSmsBody, timestamp: new Date().toLocaleTimeString() }] });
-                                                                        setTempSmsBody('');
-                                                                    }
-                                                                }
-                                                            }}
-                                                        >
-                                                            ➤
-                                                        </button>
-                                                    </div>
-                                                </div>
-                                            </>
-                                        )}
-
-                                        {/* VIEW: PRESETS */}
-                                        {chatView === 'presets' && (
-                                            <div style={{ padding: '2rem' }}>
-                                                <h4 style={{ marginBottom: '1.5rem', opacity: 0.7 }}>Tap a preset to insert text into the chat:</h4>
-                                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '1rem' }}>
-                                                    {(businessSettings.smsPresets || []).map(preset => (
-                                                        <div
-                                                            key={preset.id}
-                                                            onClick={() => {
-                                                                setTempSmsBody(preset.text);
-                                                                setChatView('messages');
-                                                            }}
-                                                            style={{
-                                                                padding: '1.5rem',
-                                                                background: 'white',
-                                                                borderRadius: '12px',
-                                                                border: '1px solid var(--border)',
-                                                                cursor: 'pointer',
-                                                                transition: 'all 0.2s ease',
-                                                                boxShadow: '0 4px 6px -1px rgba(0,0,0,0.05)'
-                                                            }}
-                                                            className="gallery-item-hover"
-                                                        >
-                                                            <div style={{ fontWeight: '800', color: 'var(--primary)', marginBottom: '0.5rem', fontSize: '1rem' }}>{preset.label}</div>
-                                                            <div style={{ fontSize: '0.9rem', opacity: 0.7, lineHeight: '1.4' }}>{preset.text}</div>
-                                                        </div>
-                                                    ))}
-                                                    {(businessSettings.smsPresets || []).length === 0 && <div style={{ opacity: 0.5, gridColumn: '1/-1', textAlign: 'center', padding: '3rem' }}>No presets found. Go to Settings to add some!</div>}
-                                                </div>
-                                            </div>
-                                        )}
-
-                                        {/* VIEW: GALLERY */}
-                                        {chatView === 'gallery' && (
-                                            <div style={{ padding: '2rem' }}>
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem' }}>
-                                                    <h4 style={{ margin: 0 }}>Repair Gallery</h4>
-                                                    <span style={{ fontSize: '0.9rem', padding: '0.5rem 1rem', background: '#ecfdf5', color: '#059669', borderRadius: '20px', fontWeight: '600' }}>
-                                                        {order.gallery?.length || 0} Photos Live
-                                                    </span>
-                                                </div>
-
-                                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '1.5rem' }}>
-                                                    {(order.gallery || []).map((img, idx) => (
-                                                        <div key={idx} style={{ position: 'relative', aspectRatio: '1', borderRadius: '12px', overflow: 'hidden', border: '1px solid var(--border)', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.1)' }} className="gallery-item-hover">
-                                                            <img src={img} alt="Repair" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                                                            <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, padding: '0.5rem', background: 'rgba(0,0,0,0.6)', color: 'white', fontSize: '0.7rem', backdropFilter: 'blur(4px)' }}>
-                                                                IMG_{idx + 1}
-                                                            </div>
-                                                        </div>
-                                                    ))}
-
-                                                    <label className="btn glass" style={{ aspectRatio: '1', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', border: '2px dashed var(--primary)', background: 'rgba(255,255,255,0.5)' }}>
-                                                        <span style={{ fontSize: '3rem', color: 'var(--primary)', fontWeight: '200' }}>+</span>
-                                                        <span style={{ fontSize: '1rem', fontWeight: '700', color: 'var(--text-main)' }}>Upload Photo</span>
-                                                        <input
-                                                                type="file"
-                                                                accept="image/*"
-                                                                multiple
-                                                                style={{ display: 'none' }}
-                                                                onChange={(e) => handleGalleryUpload(e, order.id)}
-                                                            />
-                                                    </label>
-                                                </div>
-                                            </div>
-                                        )}
-
-                                        {/* VIEW: NOTES */}
-                                        {chatView === 'notes' && (
-                                            <div style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem', flex: 1, overflowY: 'auto' }}>
-                                                <div style={{ background: 'rgba(124,58,237,0.07)', border: '1px solid rgba(124,58,237,0.2)', borderRadius: '10px', padding: '0.65rem 1rem', fontSize: '0.78rem', color: '#7c3aed', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                                    🔒 Internal notes are only visible to staff — customers never see these.
-                                                </div>
-                                                {(order.internalNotes || []).length === 0 && (
-                                                    <div style={{ textAlign: 'center', padding: '2rem 0', opacity: 0.4 }}>
-                                                        <div style={{ fontSize: '2.5rem', marginBottom: '0.5rem' }}>📝</div>
-                                                        <p style={{ margin: 0 }}>No internal notes yet.</p>
-                                                    </div>
-                                                )}
-                                                {(order.internalNotes || []).map((note, idx) => (
-                                                    <div key={idx} style={{ background: 'white', border: '1px solid var(--border)', borderLeft: '4px solid #7c3aed', borderRadius: '8px', padding: '0.9rem 1rem' }}>
-                                                        <div style={{ fontSize: '0.88rem', color: 'var(--text-main)', lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>{note.text}</div>
-                                                        <div style={{ marginTop: '0.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                                            <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>🧑‍🔧 {note.author} • {note.timestamp}</span>
-                                                            <button
-                                                                onClick={async () => {
-                                                                    const res = await checkedFetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/orders/${order.id}/notes/${idx}`, {
-                                                                        method: 'DELETE',
-                                                                        headers: { 'Authorization': `Bearer ${localStorage.getItem('rebooted_token')}` }
-                                                                    });
-                                                                    if (res.ok) {
-                                                                        const updated = await res.json();
-                                                                        setOrders(prev => prev.map(o => o.id === order.id ? { ...o, internalNotes: updated.internalNotes } : o));
-                                                                    }
-                                                                }}
-                                                                style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '0.8rem', color: '#ef4444', opacity: 0.6, padding: '2px 6px' }}
-                                                                title="Delete note"
-                                                            >✕</button>
-                                                        </div>
-                                                    </div>
-                                                ))}
-                                                <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: '0.6rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border)' }}>
-                                                    <textarea
-                                                        placeholder="Add a private staff note..."
-                                                        value={noteText}
-                                                        onChange={e => setNoteText(e.target.value)}
-                                                        onKeyDown={async (e) => {
-                                                            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && noteText.trim()) {
-                                                                e.preventDefault();
-                                                                const res = await checkedFetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/orders/${order.id}/notes`, {
-                                                                    method: 'POST',
-                                                                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('rebooted_token')}` },
-                                                                    body: JSON.stringify({ text: noteText, author: user?.displayName || user?.username || 'Staff' })
-                                                                });
-                                                                if (res.ok) {
-                                                                    const updated = await res.json();
-                                                                    setOrders(prev => prev.map(o => o.id === order.id ? { ...o, internalNotes: updated.internalNotes } : o));
-                                                                    setNoteText('');
-                                                                }
-                                                            }
-                                                        }}
-                                                        rows={3}
-                                                        style={{ width: '100%', padding: '0.75rem', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--bg-subtle)', color: 'var(--text-main)', fontSize: '0.9rem', resize: 'vertical', fontFamily: 'inherit', outline: 'none', boxSizing: 'border-box' }}
-                                                    />
-                                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                                        <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Ctrl+Enter to save</span>
-                                                        <button
-                                                            className="btn"
-                                                            style={{ background: '#7c3aed', color: 'white', padding: '0.5rem 1.25rem', fontSize: '0.85rem' }}
-                                                            onClick={async () => {
-                                                                if (!noteText.trim()) return;
-                                                                const res = await checkedFetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/orders/${order.id}/notes`, {
-                                                                    method: 'POST',
-                                                                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('rebooted_token')}` },
-                                                                    body: JSON.stringify({ text: noteText, author: user?.displayName || user?.username || 'Staff' })
-                                                                });
-                                                                if (res.ok) {
-                                                                    const updated = await res.json();
-                                                                    setOrders(prev => prev.map(o => o.id === order.id ? { ...o, internalNotes: updated.internalNotes } : o));
-                                                                    setNoteText('');
-                                                                }
-                                                            }}
-                                                        >+ Add Note</button>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        )}
-
-                                    </div>
-                                </>
-                            );
-                        })() : (
-                            <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', opacity: 0.4 }}>
-                                <div style={{ fontSize: '4rem', marginBottom: '1rem' }}>💬</div>
-                                <h3 style={{ margin: 0 }}>Select an active thread</h3>
-                                <p>Choose a customer from the left to start chatting.</p>
-                            </div>
-                        )}
-                    </div>
-                </div>
-            )}
+            {activeTab === 'chat' && <AdminMessages orders={orders} setOrders={setOrders} selectedId={selectedOrderId} onSelect={setSelectedOrderId} settings={businessSettings} user={user} onInvoice={id => { setSelectedOrderId(id); setShowInvoice(true); }} onGalleryUpload={handleGalleryUpload} />}
 
             {activeTab === 'whatsapp' && (
                 <div className="glass animate-fade-in" style={{ padding: '1rem', overflowX: 'auto' }}>
@@ -2353,7 +1700,7 @@ const AdminDashboard = ({
                         const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
 
                         // MTD Data (Collected Only)
-                        const mtdOrders = orders.filter(o => o.status === 'Collected' && new Date(o.createdAt) >= thisMonthStart);
+                        const mtdOrders = orders.filter(o => o.status === 'Collected' && new Date(o.collectedAt || o.createdAt) >= thisMonthStart);
                         const mtdSales = mtdOrders.reduce((acc, o) => acc + (o.price || 0), 0);
                         const mtdProfit = mtdOrders.reduce((acc, o) => acc + ((o.price || 0) - (o.cost || 0)), 0);
                         const avgTicket = mtdOrders.length > 0 ? (mtdSales / mtdOrders.length).toFixed(2) : "0.00";
@@ -2372,7 +1719,7 @@ const AdminDashboard = ({
                             nextDay.setDate(date.getDate() + 1);
 
                             return orders
-                                .filter(o => o.status === 'Collected' && new Date(o.createdAt) >= date && new Date(o.createdAt) < nextDay)
+                                .filter(o => o.status === 'Collected' && new Date(o.collectedAt || o.createdAt) >= date && new Date(o.collectedAt || o.createdAt) < nextDay)
                                 .reduce((acc, o) => acc + (o.price || 0), 0);
                         });
 
@@ -2419,7 +1766,7 @@ const AdminDashboard = ({
                                                 <div key={i} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem' }}>
                                                     <div style={{
                                                         width: '100%',
-                                                        height: `${(val / maxDailyRev) * 100}%`,
+                                                        height: `${(val / maxDailyRev) * 220}px`,
                                                         background: i === 6 ? 'var(--primary)' : 'rgba(255, 107, 0, 0.5)',
                                                         borderRadius: '6px 6px 0 0',
                                                         transition: 'height 1s ease-out',
@@ -2429,7 +1776,7 @@ const AdminDashboard = ({
                                                         {val > 0 && <div style={{ position: 'absolute', top: '-25px', left: '50%', transform: 'translateX(-50%)', fontSize: '0.7rem', fontWeight: '700', opacity: 0.6 }}>£{val}</div>}
                                                     </div>
                                                     <div style={{ fontSize: '0.7rem', fontWeight: '700', color: 'var(--text-muted)' }}>
-                                                        {last7Days[i].toLocaleDateString([], { weekday: 'short' }).charAt(0)}
+                                                        {last7Days[i].toLocaleDateString([], { weekday: 'short' })}
                                                     </div>
                                                 </div>
                                             ))}
@@ -2622,7 +1969,7 @@ const AdminDashboard = ({
                                     <div>
                                         <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '800', marginBottom: '0.5rem' }}>STOCK LEVEL</label>
                                         <input
-                                            type="number"
+                                            type="number" min="0" step="1"
                                             className="input-tracking"
                                             value={newItem.stock}
                                             onChange={(e) => setNewItem({ ...newItem, stock: e.target.value })}
@@ -2632,7 +1979,7 @@ const AdminDashboard = ({
                                     <div>
                                         <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '800', marginBottom: '0.5rem' }}>COST (£)</label>
                                         <input
-                                            type="number"
+                                            type="number" min="0" step="0.01"
                                             className="input-tracking"
                                             value={newItem.cost}
                                             onChange={(e) => setNewItem({ ...newItem, cost: e.target.value })}
@@ -2642,7 +1989,7 @@ const AdminDashboard = ({
                                     <div>
                                         <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '800', marginBottom: '0.5rem' }}>SELL PRICE (£)</label>
                                         <input
-                                            type="number"
+                                            type="number" min="0" step="0.01"
                                             className="input-tracking"
                                             value={newItem.price}
                                             onChange={(e) => setNewItem({ ...newItem, price: e.target.value })}
@@ -2650,7 +1997,7 @@ const AdminDashboard = ({
                                         />
                                     </div>
                                     <div style={{ display: 'flex', alignItems: 'flex-end' }}>
-                                        <button type="submit" className="btn btn-primary" style={{ width: '100%', height: '48px' }}>Add to Inventory</button>
+                                        <button type="submit" disabled={isAddingInventory} className="btn btn-primary" style={{ width: '100%', height: '48px' }}>{isAddingInventory ? 'Saving…' : 'Add to Inventory'}</button>
                                     </div>
                                 </div>
                             </form>
@@ -3247,290 +2594,6 @@ const AdminDashboard = ({
                     );
                 })()
             }
-
-            {/* Floating Chat Widget */}
-            {/* <div style={{
-                position: 'fixed',
-                bottom: '2rem',
-                left: '2rem',
-                zIndex: 4000,
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'flex-start'
-            }}> */}
-            {isChatOpen && (
-                <div className="glass animate-fade-in" style={{
-                    width: '380px',
-                    height: '500px',
-                    background: 'var(--card-bg)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    marginBottom: '1rem',
-                    overflow: 'hidden',
-                    boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)',
-                    border: '1px solid var(--border)'
-                }}>
-                    {/* Chat Header */}
-                    <div style={{
-                        padding: '1.25rem',
-                        background: 'var(--primary)',
-                        color: 'white',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center'
-                    }}>
-                        <div>
-                            <h4 style={{ margin: 0, fontSize: '0.9rem' }}>
-                                {selectedOrderId ? `Chat: ${selectedOrderId}` : 'Customer Messaging'}
-                            </h4>
-                            <div style={{ fontSize: '0.7rem', opacity: 0.8 }}>Live Support Overview</div>
-                        </div>
-                        <button onClick={() => setIsChatOpen(false)} style={{ background: 'none', border: 'none', color: 'white', cursor: 'pointer', fontSize: '1.2rem' }}>×</button>
-                    </div>
-
-                    {/* Thread Selector / Order Search */}
-                    {!selectedOrderId ? (
-                        <div style={{ flex: 1, padding: '1rem', overflowY: 'auto' }}>
-                            <p style={{ fontSize: '0.8rem', opacity: 0.6, marginBottom: '1rem' }}>Select a customer thread to reply:</p>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                                {orders.filter(o => (o.notifications || []).length > 0).slice(0, 10).map(o => (
-                                    <div
-                                        key={o.id}
-                                        onClick={() => setSelectedOrderId(o.id)}
-                                        style={{
-                                            padding: '0.75rem',
-                                            borderRadius: '8px',
-                                            border: '1px solid var(--border)',
-                                            cursor: 'pointer',
-                                            background: 'var(--bg-subtle)'
-                                        }}
-                                        className="gallery-item-hover"
-                                    >
-                                        <div style={{ fontWeight: '700', fontSize: '0.8rem' }}>{o.customer}</div>
-                                        <div style={{ fontSize: '0.7rem', opacity: 0.6 }}>{o.device} • {o.id}</div>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-                    ) : (() => {
-                        const order = orders.find(o => o.id === selectedOrderId);
-                        if (!order) return null;
-                        return (
-                            <>
-                                <div style={{
-                                    padding: '0.75rem 1rem',
-                                    borderBottom: '1px solid var(--border)',
-                                    display: 'flex',
-                                    justifyContent: 'space-between',
-                                    alignItems: 'center',
-                                    background: 'rgba(0,0,0,0.02)'
-                                }}>
-                                    <div style={{ fontSize: '0.75rem', fontWeight: '700' }}>{order.customer}</div>
-                                    <button
-                                        onClick={() => setSelectedOrderId(null)}
-                                        style={{ background: 'none', border: 'none', fontSize: '0.7rem', color: 'var(--primary)', cursor: 'pointer', fontWeight: '700' }}
-                                    >
-                                        ← Back to Threads
-                                    </button>
-                                </div>
-
-                                {/* Action Tabs */}
-                                <div style={{ padding: '0 1rem', display: 'flex', gap: '0.5rem', marginBottom: '0.5rem', marginTop: '0.5rem' }}>
-                                    <button onClick={() => setChatView('messages')} style={{ flex: 1, padding: '0.4rem', fontSize: '0.7rem', borderRadius: '6px', border: 'none', background: chatView === 'messages' ? 'var(--primary)' : '#e2e8f0', color: chatView === 'messages' ? 'white' : 'inherit', cursor: 'pointer' }}>Conversation</button>
-                                    <button onClick={() => setChatView('presets')} style={{ flex: 1, padding: '0.4rem', fontSize: '0.7rem', borderRadius: '6px', border: 'none', background: chatView === 'presets' ? 'var(--primary)' : '#e2e8f0', color: chatView === 'presets' ? 'white' : 'inherit', cursor: 'pointer' }}>⚡ Presets</button>
-                                    <button onClick={() => setChatView('gallery')} style={{ flex: 1, padding: '0.4rem', fontSize: '0.7rem', borderRadius: '6px', border: 'none', background: chatView === 'gallery' ? 'var(--primary)' : '#e2e8f0', color: chatView === 'gallery' ? 'white' : 'inherit', cursor: 'pointer' }}>🖼️ Gallery</button>
-                                </div>
-
-                                {/* Content Area Based on View */}
-                                {chatView === 'messages' && (
-                                    <>
-                                        <div style={{
-                                            flex: 1,
-                                            padding: '1rem',
-                                            overflowY: 'auto',
-                                            display: 'flex',
-                                            flexDirection: 'column',
-                                            gap: '0.75rem',
-                                            background: 'var(--bg-subtle)'
-                                        }}>
-                                            {(order.notifications || []).map((msg, idx) => {
-                                                const isStaff = msg.type !== 'CUSTOMER_REPLY';
-                                                return (
-                                                    <div key={idx} style={{
-                                                        alignSelf: isStaff ? 'flex-end' : 'flex-start',
-                                                        maxWidth: '85%',
-                                                        display: 'flex',
-                                                        flexDirection: 'column',
-                                                        alignItems: isStaff ? 'flex-end' : 'flex-start'
-                                                    }}>
-                                                        <div style={{
-                                                            padding: '0.6rem 0.9rem',
-                                                            background: isStaff ? 'var(--primary)' : 'white',
-                                                            color: isStaff ? 'white' : 'var(--text-main)',
-                                                            borderRadius: isStaff ? '12px 12px 0 12px' : '12px 12px 12px 0',
-                                                            fontSize: '0.8rem',
-                                                            boxShadow: '0 2px 4px rgba(0,0,0,0.05)',
-                                                            border: isStaff ? 'none' : '1px solid var(--border)'
-                                                        }}>
-                                                            {msg.text}
-                                                        </div>
-                                                        <div style={{ fontSize: '0.6rem', marginTop: '2px', opacity: 0.5 }}>
-                                                            {msg.timestamp}
-                                                        </div>
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-
-                                        {/* Chat Input */}
-                                        <div style={{ padding: '1rem', borderTop: '1px solid var(--border)' }}>
-                                            <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                                <input
-                                                    type="text"
-                                                    className="input-tracking"
-                                                    placeholder="Type a reply..."
-                                                    style={{ flex: 1, padding: '0.6rem', fontSize: '0.8rem' }}
-                                                    value={tempSmsBody}
-                                                    onChange={(e) => setTempSmsBody(e.target.value)}
-                                                    onKeyPress={(e) => {
-                                                        if (e.key === 'Enter') {
-                                                            const btn = e.target.nextSibling;
-                                                            if (btn) btn.click();
-                                                        }
-                                                    }}
-                                                />
-                                                <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                                    <button
-                                                        className="btn btn-primary"
-                                                        style={{ padding: '0.5rem 1rem', fontSize: '1.2rem' }}
-                                                        title="Send SMS"
-                                                        onClick={async () => {
-                                                            if (!tempSmsBody.trim()) return;
-                                                            const success = await handleSendTwilioSMS(order.phone, tempSmsBody);
-                                                            if (success) {
-                                                                const history = order.notifications || [];
-                                                                onUpdateOrder(order.id, { notifications: [...history, { type: 'SMS', text: tempSmsBody, timestamp: new Date().toLocaleTimeString() }] });
-                                                                setTempSmsBody('');
-                                                            } else {
-                                                                // If SMS fails or config missing, try Push fallback or just log
-                                                                console.log("SMS failed or not configured.");
-                                                                // We could still add to history if we assume manual? No.
-                                                            }
-                                                        }}
-                                                    >
-                                                        ➤ SMS
-                                                    </button>
-                                                    <button
-                                                        className="btn"
-                                                        style={{ padding: '0.5rem 1rem', fontSize: '1.2rem', background: 'var(--accent)', color: 'white' }}
-                                                        title="Send Push Notification"
-                                                        onClick={async () => {
-                                                            if (!tempSmsBody.trim()) return;
-                                                            const success = await handleSendPush(order.id, tempSmsBody);
-                                                            if (success) {
-                                                                const history = order.notifications || [];
-                                                                // Add PUSH type to history
-                                                                onUpdateOrder(order.id, { notifications: [...history, { type: 'PUSH', text: tempSmsBody, timestamp: new Date().toLocaleTimeString() }] });
-                                                                setTempSmsBody('');
-                                                            }
-                                                        }}
-                                                    >
-                                                        🔔 App
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </>
-                                )
-                                }
-
-                                {chatView === 'presets' && (
-                                    <div style={{ flex: 1, padding: '1rem', overflowY: 'auto', background: 'var(--bg-subtle)' }}>
-                                        <p style={{ fontSize: '0.8rem', fontWeight: '700', marginBottom: '1rem' }}>Tap to Insert Preset:</p>
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                                            {(businessSettings.smsPresets || []).map(preset => (
-                                                <div
-                                                    key={preset.id}
-                                                    onClick={() => {
-                                                        setTempSmsBody(preset.text);
-                                                        setChatView('messages');
-                                                    }}
-                                                    style={{
-                                                        padding: '0.75rem',
-                                                        background: 'white',
-                                                        borderRadius: '8px',
-                                                        border: '1px solid var(--border)',
-                                                        cursor: 'pointer',
-                                                        fontSize: '0.8rem'
-                                                    }}
-                                                    className="gallery-item-hover"
-                                                >
-                                                    <div style={{ fontWeight: '700', color: 'var(--primary)' }}>{preset.label}</div>
-                                                    <div style={{ fontSize: '0.7rem', opacity: 0.7, marginTop: '2px' }}>{preset.text}</div>
-                                                </div>
-                                            ))}
-                                            {(businessSettings.smsPresets || []).length === 0 && <p style={{ fontSize: '0.8rem', opacity: 0.5 }}>No presets configured in Settings.</p>}
-                                        </div>
-                                    </div>
-                                )}
-
-                                {chatView === 'gallery' && (
-                                    <div style={{ flex: 1, padding: '1rem', overflowY: 'auto', background: 'var(--bg-subtle)' }}>
-                                        <p style={{ fontSize: '0.8rem', fontWeight: '700', marginBottom: '1rem' }}>Repair Gallery (Visible to Customer):</p>
-                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-                                            {(order.gallery || []).map((img, idx) => (
-                                                <div key={idx} style={{ position: 'relative', width: '80px', height: '80px', borderRadius: '8px', overflow: 'hidden', border: '1px solid var(--border)', boxShadow: '0 2px 5px rgba(0,0,0,0.1)' }}>
-                                                    <img src={img} alt="Repair" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                                                </div>
-                                            ))}
-                                            <label className="btn glass" style={{ width: '80px', height: '80px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', border: '2px dashed var(--primary)', background: 'rgba(255,255,255,0.5)' }}>
-                                                <span style={{ fontSize: '1.5rem', color: 'var(--primary)' }}>+</span>
-                                                <span style={{ fontSize: '0.6rem', fontWeight: '700' }}>Upload</span>
-                                                <input
-                                                    type="file"
-                                                    accept="image/*"
-                                                    multiple
-                                                    style={{ display: 'none' }}
-                                                    onChange={(e) => handleGalleryUpload(e, order.id)}
-                                                />
-                                            </label>
-                                        </div>
-                                        <p style={{ fontSize: '0.7rem', marginTop: '1rem', opacity: 0.6 }}>
-                                            Photos uploaded here appear instantly on the customer's tracking page.
-                                        </p>
-                                    </div>
-                                )}
-                            </>
-                        );
-                    })()}
-                </div>
-            )
-            }
-
-            {/* Toggle Button */}
-            {/* <button
-                onClick={() => setIsChatOpen(!isChatOpen)}
-                style={{
-                    width: '60px',
-                    height: '60px',
-                    borderRadius: '30px',
-                    background: 'var(--primary)',
-                    color: 'white',
-                    border: 'none',
-                    fontSize: '1.8rem',
-                    cursor: 'pointer',
-                    boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    transition: 'transform 0.2s ease'
-                }}
-                onMouseEnter={(e) => e.target.style.transform = 'scale(1.1)'}
-                onMouseLeave={(e) => e.target.style.transform = 'scale(1)'}
-            >
-                {isChatOpen ? '×' : '💬'}
-            </button> 
-        </div> */}
 
             {/* Password Change Modal Overlay */}
             {

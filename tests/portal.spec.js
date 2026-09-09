@@ -29,7 +29,8 @@ test('admin navigation, incoming visibility, search, filters and responsive layo
     await expect(page.getByText('Jamie Taylor', { exact: true })).toBeVisible();
     for (const name of ['New repair', 'Schedule', 'Messages', 'WhatsApp', 'Quote enquiries', 'Completed repairs', 'Customers', 'Inventory', 'Reports', 'Settings']) {
         await page.getByRole('navigation').getByRole('button', { name, exact: true }).click();
-        await expect(page.locator('.admin-page-heading h1')).toHaveText(name);
+        if (name === 'Messages') await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
+        else await expect(page.locator('.admin-page-heading h1')).toHaveText(name);
     }
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole('navigation').getByRole('button', { name: 'Repairs', exact: true }).click();
@@ -88,4 +89,68 @@ test('failed manual repair creation retains the form and shows an error', async 
     await expect(page.getByRole('alert')).toContainText('Unable to save test repair');
     await expect(page.getByPlaceholder('e.g. John Doe')).toHaveValue('Manual Test');
 
+});
+test('total revenue is visible and opens reports', async ({ page }) => {
+    await setup(page);
+    await page.route('**/api/orders', route => route.fulfill({ json: { data: [...orders, { ...orders[0], id: 'RT-COLLECTED', status: 'Collected', price: 1250.50 }] } }));
+    await page.goto('http://127.0.0.1:5173/admin');
+    await expect(page.getByRole('button', { name: /Total revenue/ })).toContainText('£1,250.50');
+    await page.getByRole('button', { name: /Total revenue/ }).click();
+    await expect(page.locator('.admin-page-heading h1')).toHaveText('Reports');
+});
+
+test('messaging supports per-customer drafts, safe archive, failed send and a mobile conversation', async ({ page }) => {
+    await setup(page);
+    const data = [{ ...orders[0], notifications: [
+        { _id: 'm1', type: 'CUSTOMER_REPLY', text: 'Hi, is my phone ready to collect?', timestamp: '2026-09-10T10:00:00Z', isRead: false },
+        { _id: 'm2', type: 'SMS', text: 'Hi Alex, the new screen is fitted. We’re finishing the final checks now.', timestamp: '2026-09-10T10:03:00Z', isRead: true }
+    ] }, { ...orders[1], email: 'sam@example.com', notifications: [{ _id: 'm3', type: 'CUSTOMER_REPLY', text: 'Thanks for the update!', timestamp: '2026-09-10T09:00:00Z', isRead: true }] }];
+    let failSend = true, sendCount = 0; const methods = [];
+    await page.route('**/api/orders**', async route => {
+        const req = route.request(), path = new URL(req.url()).pathname;
+        methods.push(req.method());
+        if (path === '/api/orders') return route.fulfill({ json: { data } });
+        const order = data.find(o => path.includes(o.id));
+        if (!order) return route.fulfill({ json: [] });
+        if (path.endsWith('/mark-read')) { order.notifications = order.notifications.map(n => ({ ...n, isRead: true })); return route.fulfill({ json: order }); }
+        if (path.endsWith('/messages')) {
+            sendCount++;
+            if (failSend) return route.fulfill({ status: 502, json: { message: 'Test provider unavailable. Your draft is preserved.' } });
+            const payload = req.postDataJSON(); order.notifications.push({ ...payload, _id: 'new-message', type: payload.channel, timestamp: new Date().toISOString(), isRead: true });
+            return route.fulfill({ json: order });
+        }
+        if (req.method() === 'PATCH') Object.assign(order, req.postDataJSON());
+        return route.fulfill({ json: order });
+    });
+    await page.goto('http://127.0.0.1:5173/admin');
+    await page.getByRole('navigation').getByRole('button', { name: /Messages/ }).click();
+    await page.getByRole('button', { name: /AM Alex Morgan/ }).click();
+    await expect(page.getByRole('log')).toContainText('is my phone ready');
+    await page.getByRole('textbox', { name: 'Message to Alex Morgan' }).fill('Ready for collection tomorrow.');
+    await page.getByRole('button', { name: /SW Sam Wilson/ }).click();
+    await expect(page.getByRole('textbox', { name: 'Message to Sam Wilson' })).toHaveValue('');
+    await page.getByRole('textbox', { name: 'Message to Sam Wilson' }).fill('Hello Sam');
+    await page.getByRole('button', { name: /AM Alex Morgan/ }).click();
+    await expect(page.getByRole('textbox', { name: 'Message to Alex Morgan' })).toHaveValue('Ready for collection tomorrow.');
+    await page.getByRole('button', { name: 'Toggle repair details' }).click();
+    await page.screenshot({ path: 'tests/artifacts/messages-desktop.png', fullPage: true });
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    await expect(page.getByRole('alert')).toContainText('draft is preserved');
+    await expect(page.getByRole('textbox', { name: 'Message to Alex Morgan' })).toHaveValue('Ready for collection tomorrow.');
+    failSend = false;
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    await expect(page.getByRole('log')).toContainText('Ready for collection tomorrow.');
+    await expect(page.getByRole('textbox', { name: 'Message to Alex Morgan' })).toHaveValue('');
+    expect(sendCount).toBe(2);
+    await page.getByRole('button', { name: 'Archive conversation', exact: true }).click();
+    await expect(page.getByText('This conversation is archived.', { exact: false })).toBeVisible();
+    await expect(page.getByRole('log')).toContainText('is my phone ready');
+    expect(methods).not.toContain('DELETE');
+    await page.getByRole('button', { name: 'Restore conversation', exact: true }).click();
+    await page.getByRole('button', { name: 'Close repair details' }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: 'tests/artifacts/messages-mobile.png', fullPage: true });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.getByRole('button', { name: 'Back to inbox', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Search conversations' })).toBeVisible();
 });
