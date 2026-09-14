@@ -154,3 +154,14 @@ test('messaging supports per-customer drafts, safe archive, failed send and a mo
     await page.getByRole('button', { name: 'Back to inbox', exact: true }).click();
     await expect(page.getByRole('textbox', { name: 'Search conversations' })).toBeVisible();
 });
+test('loading admin repairs existing UUID references and displays the short ID', async ({ page }) => {
+    await setup(page);
+    const longId = 'RT-REQeaa1a64f-cd04-4c97-a979-9f15712f80b1';
+    let corrected = false;
+    await page.route('**/api/admin/shorten-order-references', route => { corrected = true; return route.fulfill({ json: { updated: 1 } }); });
+    await page.route('**/api/orders', route => route.fulfill({ json: { data: [{ ...orders[0], id: corrected ? 'RT7K3M9Q2A' : longId }] } }));
+    await page.goto('http://127.0.0.1:5173/admin');
+    await expect(page.locator('.admin-repair-table')).toContainText('RT7K3M9Q2A');
+    await expect(page.locator('.admin-repair-table')).not.toContainText(longId);
+    expect(corrected).toBe(true);
+});

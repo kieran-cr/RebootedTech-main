@@ -1,3 +1,5 @@
+import { approveBookingOrder, shortenOrderReferences } from '../services/orderReferences.js';
+import { exactReference, isLongOrderReference } from '../../shared/references.js';
 import { sendOrderMessage } from '../services/messages.js';
 import { saveBooking, bookingDayRange } from '../services/bookings.js';
 import express from 'express';
@@ -14,6 +16,22 @@ import Subscription from '../models/Subscription.js';
 import Appointment from '../models/Appointment.js';
 import webpush from 'web-push';
 import CustomerUser from '../models/CustomerUser.js';
+
+// Existing links, cached customer pages and conversations may still use the old ID.
+const resolveOldOrderId = async (req, res, next, value, name) => {
+    if (!isLongOrderReference(value)) return next();
+    try {
+        const order = await Order.findOne({ legacyIds: exactReference(value) }).select('id');
+        if (order) req.params[name] = order.id;
+        next();
+    } catch (err) { next(err); }
+};
+router.param('id', (req, res, next, value) => resolveOldOrderId(req, res, next, value, 'id'));
+router.param('orderId', (req, res, next, value) => resolveOldOrderId(req, res, next, value, 'orderId'));
+router.post('/admin/shorten-order-references', verifyToken, async (req, res) => {
+    try { res.json(await shortenOrderReferences()); }
+    catch (err) { res.status(500).json({ message: 'Unable to update repair references. Please refresh to retry.' }); }
+});
 
 const publicVapidKey = process.env.VAPID_PUBLIC_KEY;
 const privateVapidKey = process.env.VAPID_PRIVATE_KEY;
@@ -149,7 +167,8 @@ router.get('/orders/search', verifyToken, async (req, res) => {
                     { phone: regex },
                     { email: regex },
                     { device: regex },
-                    { id: regex }
+                    { id: regex },
+                    { legacyIds: regex }
                 ]
             }).sort({ createdAt: -1 }).lean(),
             BookingRequest.find({
@@ -175,8 +194,9 @@ router.get('/orders/track/:query', async (req, res) => {
     try {
         const order = await Order.findOne({
             $or: [
-                { id: query },
-                { requestId: query }
+                { id: exactReference(query) },
+                { requestId: exactReference(query) },
+                { legacyIds: exactReference(query) }
             ]
         }).select('-cost -notifications -internalNotes'); // Exclude sensitive fields
 
@@ -184,7 +204,7 @@ router.get('/orders/track/:query', async (req, res) => {
             res.json(order);
         } else {
             // Check booking requests
-            const request = await BookingRequest.findOne({ id: query });
+            const request = await BookingRequest.findOne({ id: exactReference(query) });
             if (request) {
                 res.json({
                     ...request.toObject(),
@@ -205,6 +225,11 @@ router.get('/orders/track/:query', async (req, res) => {
 router.post('/orders', verifyToken, async (req, res) => {
     const order = new Order(req.body);
     try {
+        const previous = await Order.findOne({ legacyIds: req.body.id });
+        if (previous) {
+            if (previous.customer === req.body.customer && previous.device === req.body.device) return res.json(previous);
+            return res.status(409).json({ message: 'This repair reference is already in use.' });
+        }
         const newOrder = await order.save();
         res.status(201).json(newOrder);
     } catch (err) {
@@ -505,13 +530,11 @@ router.post('/booking-requests', async (req, res) => {
 router.post('/booking-requests/:id/approve', verifyToken, async (req, res) => {
     try {
         const request = await BookingRequest.findOne({ id: req.params.id });
-        const id = `RT-${req.params.id}`;
         if (!request) {
-            const existing = await Order.findOne({ id });
+            const existing = await Order.findOne({ requestId: req.params.id });
             return existing ? res.json(existing) : res.status(404).json({ message: 'Booking request not found.' });
         }
-        const { _id, __v, createdAt, updatedAt, slotKey, ...details } = request.toObject();
-        const order = await Order.findOneAndUpdate({ id }, { $setOnInsert: { ...details, id, requestId: request.id, status: 'In Queue' } }, { upsert: true, new: true, runValidators: true });
+        const order = await approveBookingOrder(request);
         if (request.appointmentDate && request.appointmentSlot) {
             await Appointment.findOneAndUpdate({ requestId: request.id }, { $setOnInsert: {
                 customerName: request.customer, contact: request.phone || request.email || 'Not supplied',
@@ -988,7 +1011,8 @@ router.post('/notify/:orderId', verifyToken, async (req, res) => {
     });
 
     try {
-        const subscriptions = await Subscription.find({ orderId: orderId });
+        const order = await Order.findOne({ id: orderId }).select('legacyIds');
+        const subscriptions = await Subscription.find({ orderId: { $in: [orderId, ...(order?.legacyIds || [])] } });
         if (subscriptions.length === 0) {
             return res.json({ message: 'No subscriptions found for this order', count: 0 });
         }

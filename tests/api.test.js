@@ -138,3 +138,36 @@ test('collecting a repair records a stable collection date for revenue reports',
     const edited = await (await call('/orders/RT-finance', { status: 'Collected', issue: 'Updated handover' }, staff, 'PATCH')).json();
     assert.equal(edited.collectedAt, collected.collectedAt);
 });
+test('approved bookings get short RT references and concurrent approval retries reuse one job', async () => {
+    await BookingRequest.create({ id: 'REQeaa1a64f-cd04-4c97-a979-9f15712f80b1', customer: 'Test', device: 'Phone' });
+    const results = await Promise.all(Array.from({ length: 5 }, () => call('/booking-requests/REQeaa1a64f-cd04-4c97-a979-9f15712f80b1/approve', {})));
+    const bodies = await Promise.all(results.map(r => { assert.equal(r.status, 200); return r.json(); }));
+    assert.match(bodies[0].id, /^RT[A-Z0-9]{8}$/);
+    assert.ok(bodies.every(body => body.id === bodies[0].id));
+    assert.equal(await Order.countDocuments(), 1);
+});
+test('existing UUID references are shortened once without breaking old links, edits, replies or creation retries', async () => {
+    const longId = 'RT-REQeaa1a64f-cd04-4c97-a979-9f15712f80b1';
+    const manualId = 'RTeb32aa20-087b-439f-b985-4a6d269a6efa';
+    const original = await Order.create({ id: longId, requestId: longId.slice(3), customer: 'Test', email: 'customer@example.com', device: 'Phone', price: 99, notifications: [{ type: 'SMS', text: 'Original message' }] });
+    await Order.create({ id: manualId, customer: 'Walk in', device: 'Laptop' });
+    await Order.create({ id: 'RTDHUHEMN9', customer: 'Previous customer', device: 'Tablet' });
+    assert.equal((await call('/admin/shorten-order-references', {}, customer)).status, 403);
+    const result = await (await call('/admin/shorten-order-references', {})).json();
+    assert.equal(result.updated, 2);
+    const saved = await Order.findById(original._id);
+    assert.match(saved.id, /^RT[A-Z0-9]{8}$/); assert.equal(saved.price, 99); assert.equal(saved.notifications.length, 1);
+    assert.equal(saved.updatedAt.toISOString(), original.updatedAt.toISOString());
+    assert.deepEqual(saved.legacyIds, [longId]);
+    assert.ok(await Order.findOne({ id: 'RTDHUHEMN9' }));
+    assert.equal((await (await call('/admin/shorten-order-references', {})).json()).updated, 0);
+    for (const reference of [saved.id, longId, longId.toUpperCase(), original.requestId]) {
+        const tracked = await (await call(`/orders/track/${reference}`, null, null)).json();
+        assert.equal(tracked.id, saved.id);
+    }
+    const edited = await (await call(`/orders/${longId}`, { status: 'In Progress' }, staff, 'PATCH')).json();
+    assert.equal(edited.id, saved.id);
+    assert.equal((await call(`/customer/jobs/${longId}/reply`, { message: 'Can I collect?' }, customer)).status, 200);
+    const retry = await (await call('/orders', { id: longId, customer: 'Test', device: 'Phone' })).json();
+    assert.equal(retry.id, saved.id); assert.equal(await Order.countDocuments(), 3);
+});

@@ -3,6 +3,8 @@ import mongoose from 'mongoose';
 const OrderSchema = new mongoose.Schema({
     id: { type: String, required: true, unique: true },
     requestId: { type: String },
+    approvalKey: { type: String, unique: true, sparse: true },
+    legacyIds: [{ type: String }],
     customer: { type: String, required: true },
     email: { type: String },
     phone: { type: String },

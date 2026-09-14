@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { shortReference } from '../../shared/references.js';
 
 export function londonDay(value) {
     const date = new Date(value);
@@ -22,7 +22,7 @@ export function prepareBooking(body) {
     const customer = String(body.customer || '').trim();
     const device = String(body.device || '').trim();
     if (!customer || !device) throw new Error('Customer name and device are required.');
-    const data = { ...body, customer, device, email: String(body.email || '').trim().toLowerCase(), id: body.id || `REQ${randomUUID()}` };
+    const data = { ...body, customer, device, email: String(body.email || '').trim().toLowerCase(), id: body.id || shortReference('REQ') };
     delete data.slotKey;
     if (body.appointmentDate || body.appointmentSlot) {
         const date = new Date(body.appointmentDate);

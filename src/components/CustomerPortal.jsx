@@ -1,3 +1,4 @@
+import { shortReference } from '../../shared/references';
 import { checkedFetch } from '../lib/api';
 import React, { useState, useEffect, useRef } from 'react';
 import logo from './logo.png';
@@ -26,7 +27,7 @@ const CustomerPortal = ({ onBack }) => {
     // ── Book form ───────────────────────────────────────────
     const [bookForm, setBookForm] = useState({ device: '', issue: '', priority: 'Normal', phone: '' });
     const [bookLoading, setBookLoading] = useState(false);
-    const bookingReference = useRef(`REQ${crypto.randomUUID()}`);
+    const bookingReference = useRef(shortReference('REQ'));
     const [bookError, setBookError] = useState('');
     const [bookSuccess, setBookSuccess] = useState(null);
 
@@ -194,7 +195,7 @@ const CustomerPortal = ({ onBack }) => {
             if (res.ok) {
                 const saved = await res.json();
                 setBookSuccess(saved.id);
-                bookingReference.current = `REQ${crypto.randomUUID()}`;
+                bookingReference.current = shortReference('REQ');
                 setRequests(prev => [saved, ...prev]);
                 setBookForm({ device: '', issue: '', priority: 'Normal', phone: '' });
             }

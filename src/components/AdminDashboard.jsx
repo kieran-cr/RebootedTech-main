@@ -1,3 +1,4 @@
+import { shortReference } from '../../shared/references';
 import AdminMessages from './AdminMessages';
 import { checkedFetch } from '../lib/api';
 import { Wrench, Inbox, Plus, MessageSquare, CalendarDays, Package, Users, BarChart3, Settings, CheckCircle2, ArrowUpRight, RefreshCw } from 'lucide-react';
@@ -41,7 +42,7 @@ const AdminDashboard = ({
     portalSignups = []
 }) => {
     const [isCreatingJob, setIsCreatingJob] = useState(false);
-    const manualJobId = React.useRef(`RT${crypto.randomUUID()}`);
+    const manualJobId = React.useRef(shortReference());
     const [actionError, setActionError] = useState('');
     const [busyRequest, setBusyRequest] = useState(null);
     const [requestSearch, setRequestSearch] = useState('');
@@ -227,7 +228,7 @@ const AdminDashboard = ({
                 });
                 const saved = await res.json();
                 setOrders(prev => [saved, ...prev.filter(o => o.id !== saved.id)]);
-                manualJobId.current = `RT${crypto.randomUUID()}`;
+                manualJobId.current = shortReference();
                 setActiveTab('orders');
                 setNewOrder({ customer: '', email: '', phone: '', device: '', category: 'Phone', issue: '', priority: 'Normal', photo: null, isOther: false, price: '', cost: '' });
             } catch (err) {
@@ -399,7 +400,7 @@ const AdminDashboard = ({
     const handleGlobalSearch = (query) => {
         setGlobalSearch(query);
         const term = query.trim().toLowerCase();
-        const matches = item => ['id', 'requestId', 'customer', 'email', 'phone', 'device'].some(key => String(item[key] || '').toLowerCase().includes(term));
+        const matches = item => ['id', 'legacyIds', 'requestId', 'customer', 'email', 'phone', 'device'].some(key => String(item[key] || '').toLowerCase().includes(term));
         setGlobalSearchResults(term ? { orders: orders.filter(matches), bookingRequests: bookingRequests.filter(matches) } : null);
     };
 

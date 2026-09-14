@@ -1,3 +1,4 @@
+import { shortReference } from '../../shared/references';
 import { bookingPhoto } from '../lib/bookingPhoto';
 import React, { useState, useEffect } from 'react';
 import DatePicker from 'react-datepicker';
@@ -25,7 +26,7 @@ const BookingView = ({ onBook, onQuote, bookingId, onBack, businessSettings }) =
     const [isSubmitted, setIsSubmitted] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [submitError, setSubmitError] = useState('');
-    const requestId = React.useRef(`REQ${crypto.randomUUID()}`);
+    const requestId = React.useRef(shortReference('REQ'));
 
     // Quote form state
     const [quoteData, setQuoteData] = useState({

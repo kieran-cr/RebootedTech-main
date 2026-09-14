@@ -1,3 +1,4 @@
+import { isLongOrderReference } from '../shared/references';
 import { checkedFetch } from './lib/api';
 import React, { useState, useEffect } from 'react';
 import LandingPage from './components/LandingPage';
@@ -205,7 +206,13 @@ function App() {
             }
             if (ordersRes.ok) {
                 const ordersData = await ordersRes.json();
-                setOrders(extractArrayPayload(ordersData));
+                const loadedOrders = extractArrayPayload(ordersData);
+                if (loadedOrders.some(order => isLongOrderReference(order.id))) {
+                    // Repair the accidental UUID references once, preserving their aliases.
+                    await checkedFetch(`${API_BASE}/admin/shorten-order-references`, { method: 'POST', headers });
+                    const refreshed = await checkedFetch(`${API_BASE}/orders`, { headers });
+                    setOrders(extractArrayPayload(await refreshed.json()));
+                } else setOrders(loadedOrders);
             }
 
             // Bookings

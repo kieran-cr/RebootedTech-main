@@ -110,7 +110,7 @@ export default function AdminMessages({ orders, setOrders, selectedId, onSelect,
         if (filter === 'Unread' && !unread(o).length) return false;
         if (filter === 'Waiting' && o.chatStatus !== 'Waiting Customer') return false;
         const term = query.trim().toLowerCase();
-        return ['customer', 'phone', 'email', 'device', 'id', 'requestId'].some(key => String(o[key] || '').toLowerCase().includes(term));
+        return ['customer', 'phone', 'email', 'device', 'id', 'legacyIds', 'requestId'].some(key => String(o[key] || '').toLowerCase().includes(term));
     }).sort((a, b) => Number(!!b.isPinned) - Number(!!a.isPinned) || Number(unread(b).length > 0) - Number(unread(a).length > 0) || lastActivity(b) - lastActivity(a));
     const presets = [...(settings.smsPresets || []), ...(settings.whatsappTemplates || [])].filter((p, i, all) => all.findIndex(x => x.text === p.text) === i);
     const canSend = channel === 'PORTAL' ? !!order?.email : !!order?.phone && (channel === 'WHATSAPP' ? settings.wasenderConfigured : !!(settings.twilioSid && settings.twilioAuthToken && settings.twilioNumber));
