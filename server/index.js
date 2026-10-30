@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 5001;
 app.use(cors());
 app.use(express.json({ limit: '10mb' })); // Increase limit for photo uploads
 
-// Serve static files from dist folder (for production build)
+//Serve static files from dist folder (for production build)
 app.use(express.static(path.join(__dirname, '../dist')));
 
 // Routes
