@@ -480,15 +480,16 @@ const CustomerPortal = ({ onBack }) => {
                         {/* Pending booking requests */}
                         {requests.length > 0 && (
                             <div className="glass" style={{ borderRadius: '16px', padding: '1.5rem' }}>
-                                <h3 style={{ margin: '0 0 1rem', fontWeight: '700' }}>Pending Booking Requests</h3>
+                                <h3 style={{ margin: '0 0 1rem', fontWeight: '700' }}>Booking Requests</h3>
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
                                     {requests.map((req, i) => (
                                         <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '1rem', padding: '0.9rem 1rem', borderRadius: '10px', background: 'var(--bg-subtle)', border: '1px solid var(--border)' }}>
                                             <div style={{ flex: 1, minWidth: 0 }}>
                                                 <div style={{ fontWeight: '700' }}>{req.device}</div>
                                                 <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>Ref: {req.id}</div>
+                                                {req.alternative && <p>Suggested alternative: {req.alternative}. Please contact us or submit a new booking request. This time is not confirmed.</p>}
                                             </div>
-                                            <span style={{ padding: '4px 10px', borderRadius: '100px', fontWeight: '700', fontSize: '0.75rem', background: 'rgba(249,115,22,0.1)', color: '#f97316', flexShrink: 0 }}>Awaiting Approval</span>
+                                            <span style={{ padding: '4px 10px', borderRadius: '100px', fontWeight: '700', fontSize: '0.75rem', background: 'rgba(249,115,22,0.1)', color: '#f97316', flexShrink: 0 }}>{req.status === 'Declined' ? 'Declined' : 'Pending validation'}</span>
                                         </div>
                                     ))}
                                 </div>
@@ -671,7 +672,7 @@ const CustomerPortal = ({ onBack }) => {
                                                         </div>
                                                         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexShrink: 0 }}>
                                                             <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Ref: {req.id}</span>
-                                                            <span style={{ padding: '4px 10px', borderRadius: '100px', fontWeight: '700', fontSize: '0.75rem', background: 'rgba(249,115,22,0.1)', color: '#f97316' }}>Awaiting Approval</span>
+                                                            <span style={{ padding: '4px 10px', borderRadius: '100px', fontWeight: '700', fontSize: '0.75rem', background: 'rgba(249,115,22,0.1)', color: '#f97316' }}>{req.status === 'Declined' ? 'Declined' : 'Pending validation'}</span>
                                                         </div>
                                                     </div>
                                                 ))}

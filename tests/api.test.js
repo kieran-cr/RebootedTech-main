@@ -47,7 +47,7 @@ test('approval retry preserves exactly one order and scheduled drop-off', async 
     await call('/booking-requests', booking, null);
     assert.equal((await call(`/booking-requests/${booking.id}/approve`, {})).status, 200);
     assert.equal((await call(`/booking-requests/${booking.id}/approve`, {})).status, 200);
-    assert.equal(await Order.countDocuments(), 1); assert.equal(await BookingRequest.countDocuments(), 0);
+    assert.equal(await Order.countDocuments(), 1); assert.equal(await BookingRequest.countDocuments({ status: 'Approved' }), 1);
     assert.equal(await Appointment.countDocuments(), 1);
     assert.equal((await call('/booking-requests', { ...booking, id: 'REQ-NEW' }, null)).status, 409);
 });
@@ -170,4 +170,84 @@ test('existing UUID references are shortened once without breaking old links, ed
     assert.equal((await call(`/customer/jobs/${longId}/reply`, { message: 'Can I collect?' }, customer)).status, 200);
     const retry = await (await call('/orders', { id: longId, customer: 'Test', device: 'Phone' })).json();
     assert.equal(retry.id, saved.id); assert.equal(await Order.countDocuments(), 3);
+});
+
+test('public clients cannot approve themselves and declining preserves a suggestion while freeing the slot', async () => {
+    const received = await (await call('/booking-requests', { ...booking, status: 'Approved', decision: 'Approved', alternative: 'Forged' }, null)).json();
+    assert.equal(received.status, 'Pending'); assert.equal(received.decision, undefined);
+    assert.equal((await call(`/booking-requests/${booking.id}/decline`, { alternative: 'Tuesday at 2 PM' }, customer)).status, 403);
+    assert.equal((await call(`/booking-requests/${booking.id}/decline`, {})).status, 400);
+    const declined = await (await call(`/booking-requests/${booking.id}/decline`, { alternative: 'Tuesday 3 November at 2 PM' })).json();
+    assert.equal(declined.status, 'Declined'); assert.equal(declined.bookingNotification.state, 'failed');
+    assert.equal((await (await call('/booking-requests')).json()).data[0].bookingNotification.state, 'failed');
+    assert.equal((await (await call('/appointments')).json()).length, 0);
+    const requests = await (await call('/customer/requests', null, customer)).json();
+    assert.equal(requests[0].alternative, 'Tuesday 3 November at 2 PM');
+    assert.equal((await call(`/booking-requests/${booking.id}/approve`, {})).status, 409);
+    assert.equal((await call('/booking-requests', { ...booking, id: 'REQ-REPLACEMENT' }, null)).status, 201);
+});
+
+test('booking receipts and approval use configured Twilio SMS once, with pending and confirmed wording', async t => {
+    await Settings.create({ twilioSid: 'test-sid', twilioAuthToken: 'test-token', twilioNumber: '+441234567890' });
+    const originalFetch = globalThis.fetch;
+    const texts = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        if (String(url).startsWith('https://api.twilio.com/')) {
+            assert.equal(options.body.get('To'), '+447700900000');
+            texts.push(options.body.get('Body'));
+            return new Response('{}', { status: 201 });
+        }
+        return originalFetch(url, options);
+    });
+    const payload = { ...booking, phone: '07700 900000' };
+    await call('/booking-requests', payload, null);
+    await call('/booking-requests', payload, null);
+    assert.equal(texts.length, 1); assert.match(texts[0], /pending validation/); assert.doesNotMatch(texts[0], /reply back CONFIRM/);
+    const approval = await (await call(`/booking-requests/${booking.id}/approve`, {})).json();
+    assert.equal(approval.bookingNotification.state, 'sent');
+    await call(`/booking-requests/${booking.id}/approve`, {});
+    assert.equal(texts.length, 2); assert.match(texts[1], /booking is confirmed/);
+    assert.equal((await call(`/booking-requests/${booking.id}/decline`, { alternative: 'Tuesday at 2 PM' })).status, 409);
+});
+
+test('decline text includes the suggestion and uncertain delivery cannot send twice', async t => {
+    await Settings.create({ twilioSid: 'test-sid', twilioAuthToken: 'test-token', twilioNumber: '+441234567890' });
+    await BookingRequest.create({ ...booking, phone: '07700900000' });
+    const originalFetch = globalThis.fetch;
+    let sends = 0;
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        if (String(url).startsWith('https://api.twilio.com/')) {
+            sends++;
+            assert.match(options.body.get('Body'), /Friday at 3 PM/);
+            throw new Error('Provider timeout');
+        }
+        return originalFetch(url, options);
+    });
+    const path = `/booking-requests/${booking.id}/decline`;
+    const result = await (await call(path, { alternative: 'Friday at 3 PM' })).json();
+    assert.equal(result.status, 'Declined'); assert.equal(result.bookingNotification.state, 'unconfirmed');
+    await call(path, { alternative: 'Friday at 3 PM' });
+    assert.equal(sends, 1);
+});
+
+test('customer account receipt and declined SMS retry use the same Twilio configuration', async t => {
+    await Settings.create({ twilioSid: 'test-sid', twilioAuthToken: 'test-token', twilioNumber: '+441234567890' });
+    const originalFetch = globalThis.fetch;
+    const messages = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        if (String(url).startsWith('https://api.twilio.com/')) {
+            messages.push(options.body.get('Body'));
+            return new Response('{}', { status: messages.length === 2 ? 400 : 201 });
+        }
+        return originalFetch(url, options);
+    });
+    await call('/customer/bookings', { ...booking, phone: '07700900000' }, customer);
+    assert.match(messages[0], /pending validation/);
+    const path = `/booking-requests/${booking.id}/decline`;
+    const failed = await (await call(path, { alternative: 'Friday at 3 PM' })).json();
+    assert.equal(failed.bookingNotification.state, 'failed');
+    const retry = await (await call(path, { alternative: 'Friday at 3 PM' })).json();
+    assert.equal(retry.bookingNotification.state, 'sent');
+    assert.equal(messages.length, 3); assert.equal(messages[1], messages[2]);
+    assert.equal((await (await call('/booking-requests')).json()).data.length, 0);
 });

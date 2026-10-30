@@ -208,13 +208,13 @@ const BookingView = ({ onBook, onQuote, bookingId, onBack, businessSettings }) =
                             <polyline points="20 6 9 17 4 12"></polyline>
                         </svg>
                     </div>
-                    <h2 style={{ fontSize: '2rem', marginBottom: '1rem' }}>Booking Confirmed!</h2>
+                    <h2 style={{ fontSize: '2rem', marginBottom: '1rem' }}>Booking request received</h2>
                     <div style={{ marginBottom: '2rem' }}>
                         <div style={{ fontSize: '0.9rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>YOUR TRACKING ID</div>
                         <div style={{ fontSize: '2.5rem', fontWeight: '900', color: 'var(--primary)', letterSpacing: '2px' }}>{bookingId ? bookingId : 'Loading...'}</div>
                     </div>
                     <div style={{ background: 'var(--bg-subtle)', padding: '1rem', borderRadius: '8px', marginBottom: '2rem' }}>
-                        <div style={{ fontWeight: '700' }}>Drop-off Appointment</div>
+                        <div style={{ fontWeight: '700' }}>Requested drop-off appointment</div>
                         <div>
                             {bookingData.appointmentDate ? new Date(bookingData.appointmentDate).toDateString() : "Date pending"}
                         </div>
@@ -230,7 +230,7 @@ const BookingView = ({ onBook, onQuote, bookingId, onBack, businessSettings }) =
                         </div>
                     </div>
                     <p style={{ color: 'var(--text-muted)', marginBottom: '1.5rem', fontSize: '1.1rem' }}>
-                        Thank you for choosing Rebooted Tech. See you soon! <b>Please keep this ID for tracking.</b>
+                        Your booking request is pending validation. We’ll text you when it is approved, or suggest another day and time if needed. Please wait for confirmation before attending. <b>Please keep this ID for tracking.</b>
                     </p>
 
                     {/* Portal CTA */}
@@ -587,7 +587,7 @@ const BookingView = ({ onBook, onQuote, bookingId, onBack, businessSettings }) =
                                 </div>
 
                                 <button type="submit" disabled={isSubmitting || photoLoading} className="btn btn-primary" style={{ padding: '1rem', marginTop: '1rem', fontSize: '1.1rem' }}>
-                                    {photoLoading ? 'Preparing photo…' : isSubmitting ? 'Saving booking…' : 'Confirm Booking'}
+                                    {photoLoading ? 'Preparing photo…' : isSubmitting ? 'Saving booking…' : 'Submit booking request'}
                                 </button>
                             </form>
                         )}

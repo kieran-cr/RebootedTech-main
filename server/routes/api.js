@@ -1,3 +1,4 @@
+import { notifyBooking, sendSMS } from '../services/bookingMessages.js';
 import { approveBookingOrder, shortenOrderReferences } from '../services/orderReferences.js';
 import { exactReference, isLongOrderReference } from '../../shared/references.js';
 import { sendOrderMessage } from '../services/messages.js';
@@ -208,7 +209,7 @@ router.get('/orders/track/:query', async (req, res) => {
             if (request) {
                 res.json({
                     ...request.toObject(),
-                    status: 'Pending Approval',
+                    status: request.status === 'Declined' ? 'Declined' : 'Pending validation',
                     price: 0,
                     gallery: []
                 });
@@ -281,16 +282,7 @@ router.post('/orders/:id/messages', verifyToken, async (req, res) => {
         const updated = await sendOrderMessage(req.params.id, req.body, {
             whatsAppConfigured: !!WASENDER_API_KEY,
             sendWhatsApp: sendWasenderMessage,
-            sendSMS: async (phone, text, settings) => {
-                let to = phone.replace(/[^0-9+]/g, '');
-                if (to.startsWith('0')) to = '+44' + to.slice(1);
-                const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${settings.twilioSid}/Messages.json`, {
-                    method: 'POST', signal: AbortSignal.timeout(10000),
-                    headers: { Authorization: 'Basic ' + Buffer.from(`${settings.twilioSid}:${settings.twilioAuthToken}`).toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' },
-                    body: new URLSearchParams({ From: settings.twilioNumber, To: to, Body: text })
-                });
-                if (!response.ok) throw Object.assign(new Error('SMS provider rejected the message'), { definitive: response.status >= 400 && response.status < 500 && response.status !== 408 });
-            }
+            sendSMS
         });
         res.json(updated);
     } catch (err) { res.status(err.status || 500).json({ message: err.message }); }
@@ -447,7 +439,7 @@ router.get('/booking-requests', verifyToken, async (req, res) => {
     const start = Date.now();
     try {
         const dbStart = Date.now();
-        const requests = await BookingRequest.find().sort({ createdAt: -1 });
+        const requests = await BookingRequest.find({ $or: [{ status: { $nin: ['Approved', 'Declined'] } }, { 'bookingNotification.state': { $in: ['failed', 'unconfirmed'] } }] }).sort({ createdAt: -1 });
         const dbEnd = Date.now();
         res.json({
             data: requests,
@@ -464,63 +456,7 @@ router.get('/booking-requests', verifyToken, async (req, res) => {
 router.post('/booking-requests', async (req, res) => {
     try {
         const saved = await saveBooking(req.body, { BookingRequest, Appointment });
-        // --- Send customer confirmation message ---
-        if (saved.phone) {
-            try {
-                const settings = await Settings.findOne();
-                const dateStr = saved.appointmentDate ? new Date(saved.appointmentDate).toDateString() : '';
-                const timeStr = saved.appointmentSlot || '';
-                const siteUrl = process.env.APP_URL || 'https://rebooted-repairs.co.uk';
-                let addressBlock;
-                if (settings?.companyAddress) {
-                    const parts = settings.companyAddress.split(',').map(p => p.trim()).filter(Boolean);
-                    addressBlock = ['DROP-OFF LOCATION', ...parts].join('\n');
-                } else {
-                    addressBlock = 'DROP-OFF LOCATION\nSuite 122 MK Business Centre,\nMilton Keynes MK14 6GD';
-                }
-
-                const message = `Hi ${saved.customer}, your booking has been received! Device: ${saved.device}. Drop-off: ${dateStr} at ${timeStr}.\n${addressBlock}\nRequest ID: ${saved.id}.\n\nPlease reply back CONFIRM to confirm your appointment.\n\nTrack your repair & message us online: ${siteUrl}/portal - See you soon! ${settings?.companyName || ''}`;
-
-                if (WASENDER_API_KEY) {
-                    await sendWasenderMessage(saved.phone, message);
-                    console.log('WhatsApp confirmation sent via WasenderApi.');
-                } else if (settings && settings.twilioSid && settings.twilioAuthToken && settings.twilioNumber) {
-                    let toPhone = saved.phone.replace(/\s+/g, '');
-                    if (toPhone.startsWith('07')) {
-                        toPhone = toPhone.replace(/^0/, '+44');
-                    }
-
-                    console.log(`Sending confirmation SMS to ${toPhone}...`);
-
-                    const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${settings.twilioSid}/Messages.json`, {
-                        method: 'POST',
-                        signal: AbortSignal.timeout(5000),
-                        headers: {
-                            'Authorization': 'Basic ' + Buffer.from(`${settings.twilioSid}:${settings.twilioAuthToken}`).toString('base64'),
-                            'Content-Type': 'application/x-www-form-urlencoded'
-                        },
-                        body: new URLSearchParams({
-                            From: settings.twilioNumber,
-                            To: toPhone,
-                            Body: message
-                        })
-                    });
-
-                    if (!response.ok) {
-                        const errText = await response.text();
-                        console.error('Failed to send confirmations SMS:', errText);
-                    } else {
-                        console.log('Confirmation SMS sent successfully.');
-                    }
-                } else {
-                    console.warn('No WasenderApi key or Twilio credentials configured for booking confirmation message.');
-                }
-            } catch (smsErr) {
-                console.error('Error in booking confirmation messaging:', smsErr);
-            }
-        }
-        // -----------------------------
-
+        await notifyBooking(saved, 'received').catch(err => console.error('Booking receipt SMS failed:', err.message));
         res.status(201).json(saved);
     } catch (err) {
         res.status(err.status || 400).json({ message: err.message });
@@ -529,10 +465,10 @@ router.post('/booking-requests', async (req, res) => {
 
 router.post('/booking-requests/:id/approve', verifyToken, async (req, res) => {
     try {
-        const request = await BookingRequest.findOne({ id: req.params.id });
+        const request = await BookingRequest.findOneAndUpdate({ id: req.params.id, decision: { $ne: 'Declined' } }, { $set: { decision: 'Approved' } }, { new: true });
         if (!request) {
             const existing = await Order.findOne({ requestId: req.params.id });
-            return existing ? res.json(existing) : res.status(404).json({ message: 'Booking request not found.' });
+            return existing ? res.json(existing) : res.status(409).json({ message: 'Booking is unavailable or already declined.' });
         }
         const order = await approveBookingOrder(request);
         if (request.appointmentDate && request.appointmentSlot) {
@@ -541,18 +477,26 @@ router.post('/booking-requests/:id/approve', verifyToken, async (req, res) => {
                 date: request.appointmentDate, timeSlot: request.appointmentSlot, serviceType: 'Repair drop-off'
             } }, { upsert: true, new: true, runValidators: true });
         }
-        await BookingRequest.deleteOne({ id: request.id });
-        res.json(order);
+        await BookingRequest.updateOne({ id: request.id }, { $set: { status: 'Approved' }, $unset: { slotKey: 1 } });
+        const notification = await notifyBooking(request, 'approved');
+        await BookingRequest.updateOne({ id: request.id }, { $set: { bookingNotification: notification } });
+        res.json({ ...order.toObject(), bookingNotification: notification });
     } catch (err) { res.status(400).json({ message: err.message }); }
 });
 
-router.delete('/booking-requests/:id', verifyToken, async (req, res) => {
+router.post('/booking-requests/:id/decline', verifyToken, async (req, res) => {
     try {
-        await BookingRequest.findOneAndDelete({ id: req.params.id });
-        res.json({ message: 'Request deleted' });
-    } catch (err) {
-        res.status(500).json({ message: err.message });
-    }
+        const alternative = typeof req.body.alternative === 'string' ? req.body.alternative.trim() : '';
+        if (!alternative || alternative.length > 500) return res.status(400).json({ message: 'Suggest an alternative day and time (up to 500 characters).' });
+        let request = await BookingRequest.findOneAndUpdate({ id: req.params.id, decision: { $exists: false } }, {
+            $set: { status: 'Declined', decision: 'Declined', alternative }, $unset: { slotKey: 1 }
+        }, { new: true });
+        if (!request) request = await BookingRequest.findOne({ id: req.params.id, decision: 'Declined' });
+        if (!request) return res.status(409).json({ message: 'Booking is unavailable or already approved.' });
+        const notification = await notifyBooking(request, 'declined');
+        await BookingRequest.updateOne({ id: request.id }, { $set: { bookingNotification: notification } });
+        res.json({ ...request.toObject(), bookingNotification: notification });
+    } catch (err) { res.status(400).json({ message: err.message }); }
 });
 
 // Send a custom WhatsApp message via WasenderApi (Protected)
@@ -752,7 +696,7 @@ router.get('/appointments', (req, res, next) => req.headers.authorization ? veri
             query.date = { $gte: start, $lt: end };
         }
         const appointments = await Appointment.find(query).sort({ date: 1, timeSlot: 1 });
-        const bookings = await BookingRequest.find({ appointmentDate: query.date || { $exists: true }, appointmentSlot: { $ne: null } });
+        const bookings = await BookingRequest.find({ status: { $nin: ['Approved', 'Declined'] }, appointmentDate: query.date || { $exists: true }, appointmentSlot: { $ne: null } });
         const linked = new Set(appointments.map(a => a.requestId).filter(Boolean));
         const derived = bookings.filter(b => !linked.has(b.id)).map(b => ({
             _id: b._id, id: b.id, requestId: b.id, customerName: b.customer,
@@ -786,7 +730,7 @@ router.post('/appointments', (req, res, next) => req.body.serviceType === 'BLOCK
             status: { $ne: 'Cancelled' }
         });
 
-        const pending = await BookingRequest.findOne({ appointmentDate: { $gte: startOfDay, $lt: endOfDay }, appointmentSlot: timeSlot });
+        const pending = await BookingRequest.findOne({ status: { $nin: ['Approved', 'Declined'] }, appointmentDate: { $gte: startOfDay, $lt: endOfDay }, appointmentSlot: timeSlot });
         if (pending) return res.status(409).json({ message: 'This slot has an incoming repair booking.' });
         if (existing) {
             return res.status(409).json({ message: 'Slot already booked' });
@@ -1158,7 +1102,7 @@ router.get('/customer/jobs', verifyCustomerToken, async (req, res) => {
 // Get customer's booking requests
 router.get('/customer/requests', verifyCustomerToken, async (req, res) => {
     try {
-        const reqs = await BookingRequest.find({ email: req.customer.email }).sort({ createdAt: -1 }).lean();
+        const reqs = await BookingRequest.find({ email: req.customer.email, status: { $ne: 'Approved' } }).sort({ createdAt: -1 }).lean();
         res.json(reqs);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -1169,6 +1113,7 @@ router.get('/customer/requests', verifyCustomerToken, async (req, res) => {
 router.post('/customer/bookings', verifyCustomerToken, async (req, res) => {
     try {
         const saved = await saveBooking({ ...req.body, email: req.customer.email }, { BookingRequest, Appointment });
+        await notifyBooking(saved, 'received').catch(err => console.error('Booking receipt SMS failed:', err.message));
         res.status(201).json(saved);
     } catch (err) {
         res.status(400).json({ message: err.message });

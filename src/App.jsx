@@ -455,16 +455,20 @@ function App() {
             const saved = await response.json();
             setOrders(prev => [saved, ...prev.filter(o => o.id !== saved.id)]);
             setBookingRequests(prev => prev.filter(r => r.id !== requestId));
-        } catch (err) { setDataError(err.message); }
+            return saved.bookingNotification;
+        } catch (err) { setDataError(err.message); throw err; }
     };
 
-    const handleRejectRequest = async (requestId) => {
+    const handleRejectRequest = async (requestId, alternative) => {
         try {
-            await checkedFetch(`${API_BASE}/booking-requests/${requestId}`, { method: 'DELETE', headers: authHeaders() });
+            const response = await checkedFetch(`${API_BASE}/booking-requests/${requestId}/decline`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ alternative }) });
+            const saved = await response.json();
             setBookingRequests(prev => prev.filter(r => r.id !== requestId));
+            return saved.bookingNotification;
         } catch (err) {
             console.error("Failed to reject request:", err);
             setDataError(err.message);
+            throw err;
         }
     };
 

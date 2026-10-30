@@ -24,6 +24,10 @@ export function prepareBooking(body) {
     if (!customer || !device) throw new Error('Customer name and device are required.');
     const data = { ...body, customer, device, email: String(body.email || '').trim().toLowerCase(), id: body.id || shortReference('REQ') };
     delete data.slotKey;
+    delete data.decision;
+    delete data.bookingNotification;
+    delete data.alternative;
+    data.status = 'Pending';
     if (body.appointmentDate || body.appointmentSlot) {
         const date = new Date(body.appointmentDate);
         if (!body.appointmentDate || !Number.isFinite(date.getTime()) || !body.appointmentSlot) throw new Error('Select a valid appointment date and time.');
@@ -47,7 +51,7 @@ export async function saveBooking(body, { BookingRequest, Appointment }) {
     if (data.slotKey) {
         const { start, end } = bookingDayRange(data.appointmentDate);
         const existing = await Appointment.findOne({ date: { $gte: start, $lt: end }, timeSlot: data.appointmentSlot, status: { $ne: 'Cancelled' } });
-        const legacy = await BookingRequest.findOne({ appointmentDate: { $gte: start, $lt: end }, appointmentSlot: data.appointmentSlot });
+        const legacy = await BookingRequest.findOne({ appointmentDate: { $gte: start, $lt: end }, appointmentSlot: data.appointmentSlot, status: { $nin: ['Approved', 'Declined'] } });
         if (legacy?.id === data.id) return legacy;
         if (existing || legacy) throw Object.assign(new Error('That slot is already booked. Please choose another time.'), { status: 409 });
     }

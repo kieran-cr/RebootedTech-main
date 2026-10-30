@@ -65,11 +65,13 @@ test('public booking failure keeps details and retry uses the same reference wit
     await page.getByPlaceholder('07123 456789').fill('07700900000');
     await page.getByPlaceholder('e.g. iPhone 15 Pro Max', { exact: true }).fill('iPhone 15 Pro');
     await page.getByPlaceholder('Describe the problem (e.g. Cracked screen, battery drain...)').fill('Cracked screen');
-    await page.getByRole('button', { name: 'Confirm Booking', exact: true }).click();
+    await page.getByRole('button', { name: 'Submit booking request', exact: true }).click();
     await expect(page.getByRole('alert')).toContainText('could not be saved');
     await expect(page.getByPlaceholder('John Doe', { exact: true })).toHaveValue('Test Customer');
-    await page.getByRole('button', { name: 'Confirm Booking', exact: true }).click();
+    await page.getByRole('button', { name: 'Submit booking request', exact: true }).click();
     await expect(page.getByText(attempts[0].id, { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Booking request received' })).toBeVisible();
+    await expect(page.getByText(/Your booking request is pending validation/)).toBeVisible();
     expect(attempts).toHaveLength(2); expect(attempts[0].id).toBe(attempts[1].id); expect(appointmentWrites).toEqual([]);
 });
 test('failed manual repair creation retains the form and shows an error', async ({ page }) => {
@@ -164,4 +166,22 @@ test('loading admin repairs existing UUID references and displays the short ID',
     await expect(page.locator('.admin-repair-table')).toContainText('RT7K3M9Q2A');
     await expect(page.locator('.admin-repair-table')).not.toContainText(longId);
     expect(corrected).toBe(true);
+});
+
+test('admin can decline with an alternative time and retry a failed SMS', async ({ page }) => {
+    await setup(page);
+    const attempts = [];
+    await page.route('**/api/booking-requests/REQ-2041/decline', async route => {
+        attempts.push(route.request().postDataJSON());
+        await route.fulfill({ json: { ...requests[0], status: 'Declined', bookingNotification: attempts.length === 1 ? { state: 'failed', message: 'Twilio rejected the SMS. Check settings, then retry.' } : { state: 'sent' } } });
+    });
+    await page.goto('http://127.0.0.1:5173/admin');
+    await page.getByRole('navigation').getByRole('button', { name: 'Incoming bookings' }).click();
+    await page.getByRole('button', { name: 'Decline / suggest time' }).click();
+    await page.getByLabel('Alternative day and time').fill('Tuesday 3 November at 2 PM');
+    await page.getByRole('button', { name: 'Decline and text customer' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Booking declined.' })).toContainText('Twilio rejected');
+    await page.getByRole('button', { name: 'Retry text' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Booking declined.' })).toContainText('Customer text sent');
+    expect(attempts).toEqual([{ alternative: 'Tuesday 3 November at 2 PM' }, { alternative: 'Tuesday 3 November at 2 PM' }]);
 });
