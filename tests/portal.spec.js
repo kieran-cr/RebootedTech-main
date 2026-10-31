@@ -168,20 +168,20 @@ test('loading admin repairs existing UUID references and displays the short ID',
     expect(corrected).toBe(true);
 });
 
-test('admin can decline with an alternative time and retry a failed SMS', async ({ page }) => {
+test('admin can decline with an alternative time and retry a failed WhatsApp message', async ({ page }) => {
     await setup(page);
     const attempts = [];
     await page.route('**/api/booking-requests/REQ-2041/decline', async route => {
         attempts.push(route.request().postDataJSON());
-        await route.fulfill({ json: { ...requests[0], status: 'Declined', bookingNotification: attempts.length === 1 ? { state: 'failed', message: 'Twilio rejected the SMS. Check settings, then retry.' } : { state: 'sent' } } });
+        await route.fulfill({ json: { ...requests[0], status: 'Declined', bookingNotification: attempts.length === 1 ? { state: 'failed', message: 'Wasender rejected the WhatsApp message. Check settings, then retry.' } : { state: 'sent' } } });
     });
     await page.goto('http://127.0.0.1:5173/admin');
     await page.getByRole('navigation').getByRole('button', { name: 'Incoming bookings' }).click();
     await page.getByRole('button', { name: 'Decline / suggest time' }).click();
     await page.getByLabel('Alternative day and time').fill('Tuesday 3 November at 2 PM');
-    await page.getByRole('button', { name: 'Decline and text customer' }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Booking declined.' })).toContainText('Twilio rejected');
-    await page.getByRole('button', { name: 'Retry text' }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Booking declined.' })).toContainText('Customer text sent');
+    await page.getByRole('button', { name: 'Decline and message customer' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Booking declined.' })).toContainText('Wasender rejected');
+    await page.getByRole('button', { name: 'Retry message' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Booking declined.' })).toContainText('Customer WhatsApp message sent');
     expect(attempts).toEqual([{ alternative: 'Tuesday 3 November at 2 PM' }, { alternative: 'Tuesday 3 November at 2 PM' }]);
 });

@@ -1,3 +1,4 @@
+import { sendWasenderMessage } from '../services/wasender.js';
 import { notifyBooking, sendSMS } from '../services/bookingMessages.js';
 import { approveBookingOrder, shortenOrderReferences } from '../services/orderReferences.js';
 import { exactReference, isLongOrderReference } from '../../shared/references.js';
@@ -54,44 +55,6 @@ function getWasenderBaseUrl() {
         return new URL(process.env.WASENDER_API_URL || WASENDER_API_URL).origin;
     } catch {
         return WASENDER_API_BASE_URL;
-    }
-}
-
-async function sendWasenderMessage(to, text) {
-    if (!WASENDER_API_KEY) {
-        throw new Error('WASENDER_API_KEY is not configured');
-    }
-
-    const cleaned = to.replace(/[^0-9+]/g, '');
-    let normalized = cleaned;
-    if (normalized.startsWith('0')) {
-        normalized = `+44${normalized.slice(1)}`;
-    } else if (normalized.startsWith('44')) {
-        normalized = `+${normalized}`;
-    }
-
-    const response = await fetch(WASENDER_API_URL, {
-        signal: AbortSignal.timeout(5000),
-        method: 'POST',
-        headers: {
-            'Authorization': `Bearer ${WASENDER_API_KEY}`,
-            'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-            to: normalized,
-            text
-        })
-    });
-
-    const result = await response.text();
-    if (!response.ok) {
-        throw Object.assign(new Error(`WasenderApi error: ${response.status} ${result}`), { definitive: response.status >= 400 && response.status < 500 && response.status !== 408 });
-    }
-
-    try {
-        return JSON.parse(result);
-    } catch {
-        return { raw: result };
     }
 }
 
@@ -456,7 +419,7 @@ router.get('/booking-requests', verifyToken, async (req, res) => {
 router.post('/booking-requests', async (req, res) => {
     try {
         const saved = await saveBooking(req.body, { BookingRequest, Appointment });
-        await notifyBooking(saved, 'received').catch(err => console.error('Booking receipt SMS failed:', err.message));
+        await notifyBooking(saved, 'received').catch(err => console.error('Booking receipt WhatsApp message failed:', err.message));
         res.status(201).json(saved);
     } catch (err) {
         res.status(err.status || 400).json({ message: err.message });
@@ -1113,7 +1076,7 @@ router.get('/customer/requests', verifyCustomerToken, async (req, res) => {
 router.post('/customer/bookings', verifyCustomerToken, async (req, res) => {
     try {
         const saved = await saveBooking({ ...req.body, email: req.customer.email }, { BookingRequest, Appointment });
-        await notifyBooking(saved, 'received').catch(err => console.error('Booking receipt SMS failed:', err.message));
+        await notifyBooking(saved, 'received').catch(err => console.error('Booking receipt WhatsApp message failed:', err.message));
         res.status(201).json(saved);
     } catch (err) {
         res.status(400).json({ message: err.message });

@@ -230,7 +230,7 @@ const BookingView = ({ onBook, onQuote, bookingId, onBack, businessSettings }) =
                         </div>
                     </div>
                     <p style={{ color: 'var(--text-muted)', marginBottom: '1.5rem', fontSize: '1.1rem' }}>
-                        Your booking request is pending validation. We’ll text you when it is approved, or suggest another day and time if needed. Please wait for confirmation before attending. <b>Please keep this ID for tracking.</b>
+                        Your booking request is pending validation. We’ll message you on WhatsApp when it is approved, or suggest another day and time if needed. Please wait for confirmation before attending. <b>Please keep this ID for tracking.</b>
                     </p>
 
                     {/* Portal CTA */}

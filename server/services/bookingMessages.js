@@ -1,3 +1,4 @@
+import { sendWasenderMessage } from './wasender.js';
 import Settings from '../models/Settings.js';
 import MessageDispatch from '../models/MessageDispatch.js';
 
@@ -26,23 +27,23 @@ export function bookingMessage(request, event, settings) {
 }
 
 // Durable provider claims avoid duplicate texts on retries, including uncertain timeouts.
-export async function notifyBooking(request, event, deliver = sendSMS) {
-    const settings = await Settings.findOne();
+export async function notifyBooking(request, event, deliver = sendWasenderMessage) {
+    const settings = await Settings.findOne() || {};
     if (!request.phone) return { state: 'failed', message: 'Customer has no phone number. Contact them directly.' };
-    if (!(settings?.twilioSid && settings?.twilioAuthToken && settings?.twilioNumber)) return { state: 'failed', message: 'SMS is not configured. Save Twilio credentials in Settings, then retry the text.' };
+    if (!process.env.WASENDER_API_KEY) return { state: 'failed', message: 'WhatsApp is not configured. Set the existing Wasender API key on the server, then retry the message.' };
     const id = `booking:${request.id}:${event}`;
     await MessageDispatch.init();
-    try { await MessageDispatch.create({ id, orderId: request.id, channel: 'SMS', text: bookingMessage(request, event, settings) }); }
+    try { await MessageDispatch.create({ id, orderId: request.id, channel: 'WHATSAPP', text: bookingMessage(request, event, settings) }); }
     catch (err) {
         if (err.code !== 11000) throw err;
         const previous = await MessageDispatch.findOne({ id });
-        return previous?.state === 'sent' ? { state: 'sent' } : { state: 'unconfirmed', message: 'SMS delivery is unconfirmed. Check Twilio before sending another text.' };
+        return previous?.state === 'sent' ? { state: 'sent' } : { state: 'unconfirmed', message: 'WhatsApp delivery is unconfirmed. Check Wasender before sending another message.' };
     }
     try { await deliver(request.phone, bookingMessage(request, event, settings), settings); }
     catch (err) {
         if (err.definitive) await MessageDispatch.deleteOne({ id });
         else await MessageDispatch.updateOne({ id }, { state: 'unconfirmed' });
-        return { state: err.definitive ? 'failed' : 'unconfirmed', message: err.definitive ? 'Twilio rejected the SMS. Check the number and settings, then retry the text.' : 'SMS delivery is unconfirmed. Check Twilio before sending another text.' };
+        return { state: err.definitive ? 'failed' : 'unconfirmed', message: err.definitive ? 'Wasender rejected the WhatsApp message. Check the number and connection, then retry the message.' : 'WhatsApp delivery is unconfirmed. Check Wasender before sending another message.' };
     }
     await MessageDispatch.updateOne({ id }, { state: 'sent' });
     return { state: 'sent' };

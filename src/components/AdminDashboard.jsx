@@ -495,15 +495,15 @@ const AdminDashboard = ({
                 ].map(([label, value, detail, tab, Icon]) => <button className="admin-metric" key={label} onClick={() => { setActiveTab(tab); setSearchTerm(''); setFilterCategory(label === 'Ready for collection' ? 'Ready' : 'All'); }}><div><span>{label}</span><Icon size={18} /></div><strong>{value}</strong><small>{detail}<ArrowUpRight size={14} /></small></button>)}
             </div>
             {bookingNotice && <div className="glass" role="status" style={{ padding: '1rem', marginBottom: '1rem' }}>
-                Booking {bookingNotice.approve ? 'approved' : 'declined'}. {bookingNotice.state === 'sent' ? 'Customer text sent.' : bookingNotice.message}
-                {bookingNotice.state === 'failed' && <button className="btn" disabled={!!busyRequest} onClick={() => requestAction(bookingNotice.id, bookingNotice.approve, bookingNotice.suggestion)}>Retry text</button>}
+                Booking {bookingNotice.approve ? 'approved' : 'declined'}. {bookingNotice.state === 'sent' ? 'Customer WhatsApp message sent.' : bookingNotice.message}
+                {bookingNotice.state === 'failed' && <button className="btn" disabled={!!busyRequest} onClick={() => requestAction(bookingNotice.id, bookingNotice.approve, bookingNotice.suggestion)}>Retry message</button>}
             </div>}
             {declineRequest && <form className="glass" style={{ padding: '1rem', marginBottom: '1rem' }} onSubmit={e => { e.preventDefault(); requestAction(declineRequest, false, alternative.trim()); }}>
                 <h3>Decline booking and suggest another time</h3>
                 <label htmlFor="booking-alternative">Alternative day and time</label>
                 <input id="booking-alternative" className="input" required maxLength={500} value={alternative} onChange={e => setAlternative(e.target.value)} placeholder="e.g. Tuesday 3 November at 2:00 PM" />
-                <p>The customer will receive this suggestion by SMS. It does not reserve a new appointment.</p>
-                <button className="btn btn-primary" disabled={!!busyRequest || !alternative.trim()}>Decline and text customer</button>
+                <p>The customer will receive this suggestion on WhatsApp. It does not reserve a new appointment.</p>
+                <button className="btn btn-primary" disabled={!!busyRequest || !alternative.trim()}>Decline and message customer</button>
                 <button type="button" className="btn" disabled={!!busyRequest} onClick={() => setDeclineRequest(null)}>Cancel</button>
             </form>}
             {bookingRequests.length > 0 && activeTab !== 'requests' && <button className="admin-incoming" onClick={() => setActiveTab('requests')}><Inbox size={20} /><span><strong>{bookingRequests.length} incoming booking{bookingRequests.length === 1 ? '' : 's'} to review</strong><small>Customer submissions are saved here before you approve them as repair jobs.</small></span><ArrowUpRight size={20} /></button>}
@@ -1243,7 +1243,7 @@ const AdminDashboard = ({
                                         <td style={{ padding: '1.5rem 1rem', display: 'flex', gap: '0.5rem' }}>
                                             {['Approved', 'Declined'].includes(request.status) ? <div>
                                                 <strong>{request.status}</strong><p>{request.bookingNotification?.message}</p>
-                                                {request.bookingNotification?.state === 'failed' && <button className="btn" disabled={!!busyRequest} onClick={() => requestAction(request.id, request.status === 'Approved', request.alternative)}>Retry text</button>}
+                                                {request.bookingNotification?.state === 'failed' && <button className="btn" disabled={!!busyRequest} onClick={() => requestAction(request.id, request.status === 'Approved', request.alternative)}>Retry message</button>}
                                             </div> : <>
                                             <button
                                                 className="btn btn-primary"

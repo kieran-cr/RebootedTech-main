@@ -119,7 +119,7 @@ const TrackingView = ({ order: initialOrder, onBack, onBook }) => {
                     </div>
                 </div>
 
-                {order.status === 'Pending validation' && <p role="status">Booking request received and pending validation. Please wait for our confirmation text before attending.</p>}
+                {order.status === 'Pending validation' && <p role="status">Booking request received and pending validation. Please wait for our WhatsApp confirmation before attending.</p>}
                 {order.status === 'Declined' && <div role="status"><h3>Booking declined</h3><p>Suggested alternative: {order.alternative}. Please contact us or submit a new booking request. This time is not confirmed.</p></div>}
                 {/* Content Grid: Checklist & Photo/QR */}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '3rem', marginTop: '1rem' }}>

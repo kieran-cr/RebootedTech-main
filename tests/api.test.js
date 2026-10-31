@@ -187,14 +187,29 @@ test('public clients cannot approve themselves and declining preserves a suggest
     assert.equal((await call('/booking-requests', { ...booking, id: 'REQ-REPLACEMENT' }, null)).status, 201);
 });
 
-test('booking receipts and approval use configured Twilio SMS once, with pending and confirmed wording', async t => {
-    await Settings.create({ twilioSid: 'test-sid', twilioAuthToken: 'test-token', twilioNumber: '+441234567890' });
+function configureWasender(t) {
+    const previousKey = process.env.WASENDER_API_KEY;
+    const previousUrl = process.env.WASENDER_API_URL;
+    process.env.WASENDER_API_KEY = 'test-wasender-key';
+    process.env.WASENDER_API_URL = 'https://wasender.test/api/send-message';
+    t.after(() => {
+        if (previousKey === undefined) delete process.env.WASENDER_API_KEY;
+        else process.env.WASENDER_API_KEY = previousKey;
+        if (previousUrl === undefined) delete process.env.WASENDER_API_URL;
+        else process.env.WASENDER_API_URL = previousUrl;
+    });
+}
+
+test('booking receipts and approval use configured Wasender WhatsApp once, with pending and confirmed wording', async t => {
+    configureWasender(t);
     const originalFetch = globalThis.fetch;
     const texts = [];
     t.mock.method(globalThis, 'fetch', async (url, options) => {
-        if (String(url).startsWith('https://api.twilio.com/')) {
-            assert.equal(options.body.get('To'), '+447700900000');
-            texts.push(options.body.get('Body'));
+        if (String(url) === 'https://wasender.test/api/send-message') {
+            assert.equal(JSON.parse(options.body).to, '+447700900000');
+            assert.equal(options.headers.Authorization, 'Bearer test-wasender-key');
+            assert.equal(options.headers['Content-Type'], 'application/json');
+            texts.push(JSON.parse(options.body).text);
             return new Response('{}', { status: 201 });
         }
         return originalFetch(url, options);
@@ -207,18 +222,19 @@ test('booking receipts and approval use configured Twilio SMS once, with pending
     assert.equal(approval.bookingNotification.state, 'sent');
     await call(`/booking-requests/${booking.id}/approve`, {});
     assert.equal(texts.length, 2); assert.match(texts[1], /booking is confirmed/);
+    assert.equal(await MessageDispatch.countDocuments({ channel: 'WHATSAPP' }), 2);
     assert.equal((await call(`/booking-requests/${booking.id}/decline`, { alternative: 'Tuesday at 2 PM' })).status, 409);
 });
 
 test('decline text includes the suggestion and uncertain delivery cannot send twice', async t => {
-    await Settings.create({ twilioSid: 'test-sid', twilioAuthToken: 'test-token', twilioNumber: '+441234567890' });
+    configureWasender(t);
     await BookingRequest.create({ ...booking, phone: '07700900000' });
     const originalFetch = globalThis.fetch;
     let sends = 0;
     t.mock.method(globalThis, 'fetch', async (url, options) => {
-        if (String(url).startsWith('https://api.twilio.com/')) {
+        if (String(url) === 'https://wasender.test/api/send-message') {
             sends++;
-            assert.match(options.body.get('Body'), /Friday at 3 PM/);
+            assert.match(JSON.parse(options.body).text, /Friday at 3 PM/);
             throw new Error('Provider timeout');
         }
         return originalFetch(url, options);
@@ -230,13 +246,13 @@ test('decline text includes the suggestion and uncertain delivery cannot send tw
     assert.equal(sends, 1);
 });
 
-test('customer account receipt and declined SMS retry use the same Twilio configuration', async t => {
-    await Settings.create({ twilioSid: 'test-sid', twilioAuthToken: 'test-token', twilioNumber: '+441234567890' });
+test('customer account receipt and declined WhatsApp retry use the same Wasender configuration', async t => {
+    configureWasender(t);
     const originalFetch = globalThis.fetch;
     const messages = [];
     t.mock.method(globalThis, 'fetch', async (url, options) => {
-        if (String(url).startsWith('https://api.twilio.com/')) {
-            messages.push(options.body.get('Body'));
+        if (String(url) === 'https://wasender.test/api/send-message') {
+            messages.push(JSON.parse(options.body).text);
             return new Response('{}', { status: messages.length === 2 ? 400 : 201 });
         }
         return originalFetch(url, options);
