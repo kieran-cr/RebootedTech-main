@@ -402,7 +402,7 @@ router.get('/booking-requests', verifyToken, async (req, res) => {
     const start = Date.now();
     try {
         const dbStart = Date.now();
-        const requests = await BookingRequest.find({ $or: [{ status: { $nin: ['Approved', 'Declined'] } }, { 'bookingNotification.state': { $in: ['failed', 'unconfirmed'] } }] }).sort({ createdAt: -1 });
+        const requests = await BookingRequest.find({ 'contactedElsewhere.at': { $exists: false }, $or: [{ status: { $nin: ['Approved', 'Declined'] } }, { 'bookingNotification.state': { $in: ['failed', 'unconfirmed'] } }] }).sort({ createdAt: -1 });
         const dbEnd = Date.now();
         res.json({
             data: requests,
@@ -441,10 +441,23 @@ router.post('/booking-requests/:id/approve', verifyToken, async (req, res) => {
             } }, { upsert: true, new: true, runValidators: true });
         }
         await BookingRequest.updateOne({ id: request.id }, { $set: { status: 'Approved' }, $unset: { slotKey: 1 } });
-        const notification = await notifyBooking(request, 'approved');
-        await BookingRequest.updateOne({ id: request.id }, { $set: { bookingNotification: notification } });
+        const notification = request.contactedElsewhere?.at
+            ? { state: 'contacted_elsewhere', message: 'Customer contacted elsewhere.' }
+            : await notifyBooking(request, 'approved');
+        if (!request.contactedElsewhere?.at) await BookingRequest.updateOne({ id: request.id }, { $set: { bookingNotification: notification } });
         res.json({ ...order.toObject(), bookingNotification: notification });
     } catch (err) { res.status(400).json({ message: err.message }); }
+});
+
+router.post('/booking-requests/:id/contacted-elsewhere', verifyToken, async (req, res) => {
+    try {
+        let request = await BookingRequest.findOneAndUpdate({
+            id: req.params.id, status: 'Approved', 'contactedElsewhere.at': { $exists: false }
+        }, { $set: { contactedElsewhere: { at: new Date(), by: req.user.username } } }, { new: true });
+        if (!request) request = await BookingRequest.findOne({ id: req.params.id, status: 'Approved', 'contactedElsewhere.at': { $exists: true } });
+        if (!request) return res.status(409).json({ message: 'Only an approved booking can be marked as contacted elsewhere.' });
+        res.json(request);
+    } catch (err) { res.status(500).json({ message: err.message }); }
 });
 
 router.post('/booking-requests/:id/decline', verifyToken, async (req, res) => {

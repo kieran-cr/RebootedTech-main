@@ -459,6 +459,12 @@ function App() {
         } catch (err) { setDataError(err.message); throw err; }
     };
 
+    const handleContactedElsewhere = async (requestId) => {
+        const response = await checkedFetch(`${API_BASE}/booking-requests/${requestId}/contacted-elsewhere`, { method: 'POST', headers: authHeaders() });
+        await response.json();
+        setBookingRequests(prev => prev.filter(r => r.id !== requestId));
+    };
+
     const handleRejectRequest = async (requestId, alternative) => {
         try {
             const response = await checkedFetch(`${API_BASE}/booking-requests/${requestId}/decline`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ alternative }) });
@@ -542,6 +548,7 @@ function App() {
                     setOrders={setOrders}
                     bookingRequests={bookingRequests}
                     onApproveRequest={handleApproveRequest}
+                    onContactedElsewhere={handleContactedElsewhere}
                     onRejectRequest={handleRejectRequest}
                     onBack={() => {
                         setIsAuthenticated(false);

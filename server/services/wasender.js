@@ -1,3 +1,4 @@
+import { bookingNotificationMessage } from '../../shared/bookingNotifications.js';
 // Keep provider diagnostics readable without exposing credentials or HTML responses.
 export function wasenderFailure(status, body, apiKey) {
     let data;
@@ -17,7 +18,7 @@ export function wasenderFailure(status, body, apiKey) {
     }[status] || 'Check the Wasender session and message logs before retrying.';
     const retryAfter = Number(data?.retry_after);
     const wait = status === 429 && Number.isFinite(retryAfter) && retryAfter > 0 ? ` Retry after ${Math.ceil(retryAfter)} seconds.` : '';
-    return `Wasender rejected the WhatsApp message (HTTP ${status}).${reason ? ` ${reason}` : ''} ${guidance}${wait}`;
+    return bookingNotificationMessage(`Wasender rejected the WhatsApp message (HTTP ${status}).${reason ? ` ${reason}` : ''} ${guidance}${wait}`);
 }
 
 export async function sendWasenderMessage(to, text) {

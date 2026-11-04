@@ -4,6 +4,7 @@ const BookingRequestSchema = new mongoose.Schema({
     status: { type: String, enum: ['Pending', 'Approved', 'Declined'], default: 'Pending' },
     decision: { type: String, enum: ['Approved', 'Declined'] },
     alternative: { type: String },
+    contactedElsewhere: { at: Date, by: String },
     bookingNotification: { state: String, message: String },
     slotKey: { type: String, unique: true, sparse: true },
     id: { type: String, required: true, unique: true },

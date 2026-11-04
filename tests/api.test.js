@@ -277,9 +277,42 @@ test('customer account receipt and declined WhatsApp retry use the same Wasender
 
 test('Wasender diagnostics identify failures and redact credentials', () => {
     assert.match(wasenderFailure(401, '{"message":"Unauthenticated"}', 'secret'), /HTTP 401.*Unauthenticated.*API key/);
-    assert.match(wasenderFailure(422, JSON.stringify({ errors: { to: ['Recipient is not on WhatsApp'] } }), 'secret'), /Recipient is not on WhatsApp/);
+    assert.match(wasenderFailure(422, JSON.stringify({ errors: { to: ['Recipient is not on WhatsApp'] } }), 'secret'), /number is not registered on WhatsApp/);
     const safe = wasenderFailure(403, JSON.stringify({ message: 'Invalid key secret, Bearer abc123' }), 'secret');
     assert.doesNotMatch(safe, /secret|abc123/);
     assert.match(wasenderFailure(403, '<html>private proxy content</html>', 'secret'), /HTTP 403/);
     assert.doesNotMatch(wasenderFailure(403, '<html>private proxy content</html>', 'secret'), /private proxy/);
+});
+
+test('staff can clear an approved booking after contact elsewhere without sending or losing history', async t => {
+    await call('/booking-requests', booking, null);
+    const path = `/booking-requests/${booking.id}/contacted-elsewhere`;
+    assert.equal((await call(path, {}, customer)).status, 403);
+    assert.equal((await call(path, {})).status, 409);
+    await call(`/booking-requests/${booking.id}/approve`, {});
+    const originalFetch = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', (url, options) => {
+        assert.ok(String(url).startsWith(base), 'No external message should be sent');
+        return originalFetch(url, options);
+    });
+    const result = await (await call(path, {})).json();
+    assert.equal(result.status, 'Approved');
+    assert.equal(result.contactedElsewhere.by, 'tester');
+    assert.ok(result.contactedElsewhere.at);
+    assert.equal(result.bookingNotification.state, 'failed');
+    const retry = await (await call(path, {})).json();
+    assert.equal(retry.contactedElsewhere.at, result.contactedElsewhere.at);
+    assert.equal((await (await call('/booking-requests')).json()).data.length, 0);
+    assert.equal(await Order.countDocuments(), 1);
+    assert.equal(await Appointment.countDocuments(), 1);
+    const approvalRetry = await (await call(`/booking-requests/${booking.id}/approve`, {})).json();
+    assert.equal(approvalRetry.bookingNotification.state, 'contacted_elsewhere');
+});
+
+test('WhatsApp missing-number errors explain the contact action plainly', () => {
+    const message = wasenderFailure(422, JSON.stringify({ message: 'The provided JID does not exist on WhatsApp.' }), 'secret');
+    assert.match(message, /number is not registered on WhatsApp/);
+    assert.match(message, /contacted elsewhere/);
+    assert.doesNotMatch(message, /JID|HTTP/);
+    assert.match(wasenderFailure(422, JSON.stringify({ message: 'Text is required' }), 'secret'), /Text is required/);
 });

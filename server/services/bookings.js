@@ -26,6 +26,7 @@ export function prepareBooking(body) {
     delete data.slotKey;
     delete data.decision;
     delete data.bookingNotification;
+    delete data.contactedElsewhere;
     delete data.alternative;
     data.status = 'Pending';
     if (body.appointmentDate || body.appointmentSlot) {

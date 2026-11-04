@@ -185,3 +185,27 @@ test('admin can decline with an alternative time and retry a failed WhatsApp mes
     await expect(page.getByRole('status').filter({ hasText: 'Booking declined.' })).toContainText('Customer WhatsApp message sent');
     expect(attempts).toEqual([{ alternative: 'Tuesday 3 November at 2 PM' }, { alternative: 'Tuesday 3 November at 2 PM' }]);
 });
+
+test('approved bookings can be marked contacted elsewhere and stay cleared after refresh', async ({ page }) => {
+    await setup(page);
+    let cleared = false, fail = true;
+    await page.route('**/api/booking-requests', route => route.fulfill({ json: { data: cleared ? [] : [{ ...requests[0], status: 'Approved', bookingNotification: { state: 'failed', message: 'Wasender rejected the WhatsApp message (HTTP 422). The provided JID does not exist on WhatsApp.' } }] } }));
+    await page.route('**/api/booking-requests/REQ-2041/contacted-elsewhere', route => {
+        if (fail) return route.fulfill({ status: 500, json: { message: 'Unable to save contact confirmation' } });
+        cleared = true;
+        return route.fulfill({ json: { ...requests[0], status: 'Approved', contactedElsewhere: { at: new Date().toISOString() } } });
+    });
+    await page.goto('http://127.0.0.1:5173/admin');
+    await page.getByRole('navigation').getByRole('button', { name: 'Incoming bookings' }).click();
+    await expect(page.getByText(/number is not registered on WhatsApp/)).toBeVisible();
+    const button = page.getByRole('button', { name: 'Approved — customer contacted elsewhere' });
+    await button.click();
+    await expect(page.getByRole('alert')).toContainText('Unable to save contact confirmation');
+    await expect(page.getByText('Jamie Taylor', { exact: true })).toBeVisible();
+    fail = false;
+    await button.click();
+    await expect(page.getByText('Jamie Taylor', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('status').filter({ hasText: 'Booking approved.' })).toContainText('Customer contacted elsewhere');
+    await page.getByRole('button', { name: /Refresh$/ }).click();
+    await expect(page.getByText('No pending booking requests.')).toBeVisible();
+});
