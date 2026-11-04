@@ -43,7 +43,7 @@ export async function notifyBooking(request, event, deliver = sendWasenderMessag
     catch (err) {
         if (err.definitive) await MessageDispatch.deleteOne({ id });
         else await MessageDispatch.updateOne({ id }, { state: 'unconfirmed' });
-        return { state: err.definitive ? 'failed' : 'unconfirmed', message: err.definitive ? 'Wasender rejected the WhatsApp message. Check the number and connection, then retry the message.' : 'WhatsApp delivery is unconfirmed. Check Wasender before sending another message.' };
+        return { state: err.definitive ? 'failed' : 'unconfirmed', message: err.definitive ? (err.publicMessage || 'Wasender rejected the WhatsApp message. Check the number and connection, then retry the message.') : 'WhatsApp delivery is unconfirmed. Check Wasender before sending another message.' };
     }
     await MessageDispatch.updateOne({ id }, { state: 'sent' });
     return { state: 'sent' };

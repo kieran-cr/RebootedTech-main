@@ -1,3 +1,4 @@
+import { wasenderFailure } from '../server/services/wasender.js';
 import { sendOrderMessage } from '../server/services/messages.js';
 import MessageDispatch from '../server/models/MessageDispatch.js';
 import Settings from '../server/models/Settings.js';
@@ -253,7 +254,7 @@ test('customer account receipt and declined WhatsApp retry use the same Wasender
     t.mock.method(globalThis, 'fetch', async (url, options) => {
         if (String(url) === 'https://wasender.test/api/send-message') {
             messages.push(JSON.parse(options.body).text);
-            return new Response('{}', { status: messages.length === 2 ? 400 : 201 });
+            return new Response(messages.length === 2 ? JSON.stringify({ message: 'Too many messages', retry_after: 60 }) : '{}', { status: messages.length === 2 ? 429 : 201 });
         }
         return originalFetch(url, options);
     });
@@ -262,8 +263,23 @@ test('customer account receipt and declined WhatsApp retry use the same Wasender
     const path = `/booking-requests/${booking.id}/decline`;
     const failed = await (await call(path, { alternative: 'Friday at 3 PM' })).json();
     assert.equal(failed.bookingNotification.state, 'failed');
+    assert.match(failed.bookingNotification.message, /HTTP 429/);
+    assert.match(failed.bookingNotification.message, /Too many messages/);
+    assert.match(failed.bookingNotification.message, /Retry after 60 seconds/);
+    const storedFailure = await BookingRequest.findOne({ id: booking.id });
+    assert.equal(storedFailure.bookingNotification.message, failed.bookingNotification.message);
     const retry = await (await call(path, { alternative: 'Friday at 3 PM' })).json();
     assert.equal(retry.bookingNotification.state, 'sent');
     assert.equal(messages.length, 3); assert.equal(messages[1], messages[2]);
     assert.equal((await (await call('/booking-requests')).json()).data.length, 0);
+});
+
+
+test('Wasender diagnostics identify failures and redact credentials', () => {
+    assert.match(wasenderFailure(401, '{"message":"Unauthenticated"}', 'secret'), /HTTP 401.*Unauthenticated.*API key/);
+    assert.match(wasenderFailure(422, JSON.stringify({ errors: { to: ['Recipient is not on WhatsApp'] } }), 'secret'), /Recipient is not on WhatsApp/);
+    const safe = wasenderFailure(403, JSON.stringify({ message: 'Invalid key secret, Bearer abc123' }), 'secret');
+    assert.doesNotMatch(safe, /secret|abc123/);
+    assert.match(wasenderFailure(403, '<html>private proxy content</html>', 'secret'), /HTTP 403/);
+    assert.doesNotMatch(wasenderFailure(403, '<html>private proxy content</html>', 'secret'), /private proxy/);
 });
