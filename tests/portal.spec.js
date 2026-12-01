@@ -272,3 +272,21 @@ test('staff can check a missed pending WhatsApp receipt from Incoming bookings',
     await expect(page.getByText('WhatsApp receipt accepted by Wasender.')).toBeVisible();
     expect(attempts).toBe(1);
 });
+
+test('workspace refreshes at ten minutes and ignores window focus', async ({ page }) => {
+    await setup(page);
+    let refreshes = 0;
+    page.on('request', request => { if (new URL(request.url()).pathname === '/api/orders') refreshes++; });
+    await page.clock.install();
+    await page.goto('http://127.0.0.1:5173/admin');
+    await expect(page.getByText(/Refreshes every 10 minutes/)).toBeVisible();
+    const initial = refreshes;
+    await page.clock.fastForward('00:30');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.clock.fastForward('09:29');
+    expect(refreshes).toBe(initial);
+    await page.clock.fastForward(1000);
+    await expect.poll(() => refreshes).toBe(initial + 1);
+    await page.getByRole('button', { name: 'Refresh', exact: false }).filter({ hasText: /^🔄 Refresh$/ }).click();
+    await expect.poll(() => refreshes).toBe(initial + 2);
+});

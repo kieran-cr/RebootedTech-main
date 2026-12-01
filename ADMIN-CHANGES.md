@@ -7,7 +7,7 @@ The public form ignored failed HTTP responses from POST /booking-requests and sw
 - One booking-request record stores repair details and the appointment. The calendar derives pending drop-offs from it; the public form no longer performs a second appointment write.
 - Stable retry references, server-generated fallback IDs, validation, and a unique sparse slotKey index protect new submissions. Legacy scheduled requests are checked as well.
 - Approval is handled on the server with a unique approval key and a short job ID. The request is removed only after the job and appointment are saved; retries reuse the job.
-- Checked HTTP responses prevent failed saves/deletes appearing successful. Failed refreshes retain previous data and display an error. Refresh runs every 10 minutes and on window focus.
+- Checked HTTP responses prevent failed saves/deletes appearing successful. Failed refreshes retain previous data and display an error. Refresh runs every 10 minutes or manually with Refresh.
 - Sidebar navigation, responsive repair rows, incoming-request summary, operational metrics, readable tables, search, clear collection actions, and persistent navigation.
 - Fixed warranty reopen crash, missing staff profile update endpoint, missing statuses in filters, and calendar block actions that previously reported success before requests finished.
 - Customer tokens cannot access staff APIs. Settings now require staff authentication. Public appointment responses expose availability only; blocking requires staff access.

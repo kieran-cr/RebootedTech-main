@@ -279,8 +279,7 @@ function App() {
         if (isAuthenticated) {
             fetchData();
             const pollInterval = setInterval(fetchData, 10 * 60 * 1000);
-            window.addEventListener('focus', fetchData);
-            return () => { clearInterval(pollInterval); window.removeEventListener('focus', fetchData); };
+            return () => clearInterval(pollInterval);
         }
     }, [isAuthenticated]);
 
