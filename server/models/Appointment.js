@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 
 const appointmentSchema = new mongoose.Schema({
     id: { type: String, default: () => `AP${Math.floor(Math.random() * 900) + 100}` },
-    requestId: { type: String },
+    requestId: { type: String, index: true, sparse: true },
     customerName: { type: String, required: true },
     contact: { type: String, required: true },
     date: { type: Date, required: true },
@@ -12,6 +12,8 @@ const appointmentSchema = new mongoose.Schema({
     notes: { type: String },
     createdAt: { type: Date, default: Date.now }
 });
+
+appointmentSchema.index({ date: 1, timeSlot: 1 });
 
 const Appointment = mongoose.model('Appointment', appointmentSchema);
 export default Appointment;

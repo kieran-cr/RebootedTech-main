@@ -66,6 +66,7 @@ const AdminDashboard = ({
     ];
     const [declineRequest, setDeclineRequest] = useState(null);
     const [alternative, setAlternative] = useState('');
+    const [receiptNotice, setReceiptNotice] = useState(null);
     const [bookingNotice, setBookingNotice] = useState(null);
     const requestAction = async (id, approve, suggestion) => {
         if (busyRequest) return;
@@ -78,6 +79,20 @@ const AdminDashboard = ({
             setBookingNotice({ id, approve, suggestion, ...notification });
             setCalendarVersion(v => v + 1);
         } catch (err) { setActionError(err.message); }
+        finally { setBusyRequest(null); }
+    };
+    const retryReceipt = async id => {
+        if (busyRequest) return;
+        setBusyRequest(id);
+        setActionError('');
+        try {
+            const response = await checkedFetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/booking-requests/${encodeURIComponent(id)}/receipt`, {
+                method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem('rebooted_token')}` }
+            });
+            const result = await response.json();
+            setReceiptNotice({ id, message: result.state === 'sent' ? 'WhatsApp receipt accepted by Wasender.' : result.message });
+            await onRefresh();
+        } catch (error) { setActionError(error.message); }
         finally { setBusyRequest(null); }
     };
     const markContactedElsewhere = async (id) => {
@@ -1245,7 +1260,14 @@ const AdminDashboard = ({
                                             <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{request.phone}</div>
                                         </td>
                                         <td style={{ padding: '1.5rem 1rem' }}>{request.device}<small className="admin-appointment">{request.appointmentDate ? new Date(request.appointmentDate).toLocaleDateString('en-GB') : 'No drop-off scheduled'} {request.appointmentSlot || ''}</small></td>
-                                        <td style={{ padding: '1.5rem 1rem', fontSize: '0.9rem', maxWidth: '300px' }}>{request.issue}{request.receiptIssue && <p><strong>WhatsApp receipt</strong> {request.receiptIssue.message}</p>}</td>
+                                        <td style={{ padding: '1.5rem 1rem', fontSize: '0.9rem', maxWidth: '300px' }}>
+                                            {request.issue}
+                                            {request.receiptIssue && <p><strong>WhatsApp receipt</strong> {request.receiptIssue.message}</p>}
+                                            {request.phone && !request.decision && !['Approved', 'Declined'].includes(request.status) && (
+                                                <button className="btn" disabled={!!busyRequest} onClick={() => retryReceipt(request.id)}>Check or retry receipt</button>
+                                            )}
+                                            {receiptNotice?.id === request.id && <p role="status">{receiptNotice.message}</p>}
+                                        </td>
                                         <td style={{ padding: '1.5rem 1rem', display: 'flex', gap: '0.5rem' }}>
                                             {['Approved', 'Declined'].includes(request.status) ? <div>
                                                 <strong>{request.status}</strong><p>{bookingNotificationMessage(request.bookingNotification?.message)}</p>

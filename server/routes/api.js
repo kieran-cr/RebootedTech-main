@@ -403,7 +403,7 @@ router.get('/booking-requests', verifyToken, async (req, res) => {
     const start = Date.now();
     try {
         const dbStart = Date.now();
-        const requests = await BookingRequest.find({ 'contactedElsewhere.at': { $exists: false }, $or: [{ status: { $nin: ['Approved', 'Declined'] } }, { 'bookingNotification.state': { $in: ['failed', 'unconfirmed'] } }] }).sort({ createdAt: -1 });
+        const requests = await BookingRequest.find({ 'contactedElsewhere.at': { $exists: false }, $or: [{ status: { $nin: ['Approved', 'Declined'] } }, { 'bookingNotification.state': { $in: ['failed', 'unconfirmed'] } }] }).select('-photo').sort({ createdAt: -1 }).lean();
         const dbEnd = Date.now();
         res.json({
             data: requests,
@@ -417,71 +417,107 @@ router.get('/booking-requests', verifyToken, async (req, res) => {
     }
 });
 
-async function sendBookingReceipt(saved) {
-    if (saved.status !== 'Pending' || !saved.phone) return;
-    try {
-        const result = await notifyBooking(saved, 'received');
-        if (result.state === 'sent') {
-            await BookingRequest.updateOne({ id: saved.id }, { $unset: { receiptIssue: 1 } });
-        } else {
-            await BookingRequest.updateOne({ id: saved.id }, { $set: { receiptIssue: result } });
-            console.warn('Booking saved; WhatsApp receipt follow-up required', { bookingId: saved.id, state: result.state });
-        }
-    } catch (error) {
-        console.error('Booking saved; WhatsApp receipt processing interrupted', { bookingId: saved.id, errorType: error.name });
-        try {
-            await BookingRequest.updateOne({ id: saved.id, receiptIssue: { $exists: false } }, {
-                $set: { receiptIssue: { state: 'unconfirmed', message: 'Receipt delivery is unconfirmed. Check Wasender before contacting the customer.' } }
-            });
-        } catch (recordError) {
-            console.error('Could not record receipt status', { bookingId: saved.id, errorType: recordError.name });
-        }
+// A checkout timeout means the driver could not acquire a socket. Only retry
+// operations that are idempotent across partial progress and provider claims.
+function isCheckoutTimeout(error) {
+    return error?.name === 'MongoWaitQueueTimeoutError' || /timed out while checking out a connection/i.test(error?.message || '');
+}
+
+async function retryCheckout(operation) {
+    try { return await operation(); }
+    catch (error) {
+        if (!isCheckoutTimeout(error)) throw error;
+        return operation();
     }
 }
 
-async function finishBooking(req, res, saved) {
-    const receipt = sendBookingReceipt(saved);
-    if (req.app.locals.waitUntil) req.app.locals.waitUntil(receipt);
-    else await receipt;
+async function bookingDelivery(request, event) {
+    try {
+        return await retryCheckout(() => notifyBooking(request, event));
+    } catch (error) {
+        console.error('Booking WhatsApp delivery interrupted', { bookingId: request.id, event, errorType: error.name });
+        return { state: 'unconfirmed', message: 'WhatsApp delivery could not be verified. Check Wasender before contacting the customer.' };
+    }
+}
+
+async function sendBookingReceipt(saved) {
+    const result = await bookingDelivery(saved, 'received');
+    const change = result.state === 'sent' ? { $unset: { receiptIssue: 1 } } : { $set: { receiptIssue: result } };
+    try {
+        await retryCheckout(() => BookingRequest.updateOne({ id: saved.id }, change));
+    } catch (error) {
+        console.error('Could not record receipt status', { bookingId: saved.id, errorType: error.name });
+    }
+    return result;
+}
+
+async function finishBooking(res, saved) {
+    if (saved.status === 'Pending' && !saved.decision && saved.phone) await sendBookingReceipt(saved);
     res.status(201).json(saved);
 }
 
 router.post('/booking-requests', async (req, res) => {
     try {
         const saved = await saveBooking(req.body);
-        await finishBooking(req, res, saved);
+        await finishBooking(res, saved);
     } catch (err) {
         res.status(err.status || 400).json({ message: err.message });
     }
 });
 
+const pendingApprovalNotice = { state: 'unconfirmed', message: 'Booking approved. WhatsApp delivery has not been verified.' };
+
+async function approveBooking(id) {
+    const request = await BookingRequest.findOneAndUpdate({ id, decision: { $ne: 'Declined' } }, { $set: { decision: 'Approved' } }, { new: true });
+    if (!request) {
+        const existing = await Order.findOne({ requestId: id });
+        if (existing) return { order: existing };
+        throw Object.assign(new Error('Booking is unavailable or already declined.'), { status: 409 });
+    }
+    const order = await approveBookingOrder(request);
+    const approved = { $set: { status: 'Approved', bookingNotification: pendingApprovalNotice }, $unset: { slotKey: 1 } };
+    if (request.status !== 'Approved' && request.appointmentDate && request.appointmentSlot) {
+        await withSlotWrite(request.appointmentDate, request.appointmentSlot, async session => {
+            const changed = await BookingRequest.updateOne({ id: request.id, status: { $ne: 'Approved' } }, approved, { session });
+            if (!changed.modifiedCount) return;
+            await Appointment.findOneAndUpdate({ requestId: request.id }, { $setOnInsert: {
+                customerName: request.customer, contact: request.phone || request.email || 'Not supplied',
+                date: request.appointmentDate, timeSlot: request.appointmentSlot, serviceType: 'Repair drop-off'
+            } }, { upsert: true, runValidators: true, session });
+        });
+    } else if (request.status !== 'Approved') {
+        await BookingRequest.updateOne({ id: request.id }, approved);
+    }
+    return { request, order };
+}
+
 router.post('/booking-requests/:id/approve', verifyToken, async (req, res) => {
     try {
-        const request = await BookingRequest.findOneAndUpdate({ id: req.params.id, decision: { $ne: 'Declined' } }, { $set: { decision: 'Approved' } }, { new: true });
-        if (!request) {
-            const existing = await Order.findOne({ requestId: req.params.id });
-            return existing ? res.json(existing) : res.status(409).json({ message: 'Booking is unavailable or already declined.' });
-        }
-        const order = await approveBookingOrder(request);
-        const approved = { $set: { status: 'Approved' }, $unset: { slotKey: 1 } };
-        if (request.status !== 'Approved' && request.appointmentDate && request.appointmentSlot) {
-            await withSlotWrite(request.appointmentDate, request.appointmentSlot, async session => {
-                const changed = await BookingRequest.updateOne({ id: request.id, status: { $ne: 'Approved' } }, approved, { session });
-                if (!changed.modifiedCount) return;
-                await Appointment.findOneAndUpdate({ requestId: request.id }, { $setOnInsert: {
-                    customerName: request.customer, contact: request.phone || request.email || 'Not supplied',
-                    date: request.appointmentDate, timeSlot: request.appointmentSlot, serviceType: 'Repair drop-off'
-                } }, { upsert: true, runValidators: true, session });
-            });
-        } else if (request.status !== 'Approved') {
-            await BookingRequest.updateOne({ id: request.id }, approved);
-        }
+        const { request, order } = await retryCheckout(() => approveBooking(req.params.id));
+        if (!request) return res.json(order);
         const notification = request.contactedElsewhere?.at
             ? { state: 'contacted_elsewhere', message: 'Customer contacted elsewhere.' }
-            : await notifyBooking(request, 'approved');
-        if (!request.contactedElsewhere?.at) await BookingRequest.updateOne({ id: request.id }, { $set: { bookingNotification: notification } });
+            : await bookingDelivery(request, 'approved');
+        if (!request.contactedElsewhere?.at) {
+            try {
+                await retryCheckout(() => BookingRequest.updateOne({ id: request.id }, { $set: { bookingNotification: notification } }));
+            } catch (error) {
+                console.error('Approved booking notification status could not be saved', { bookingId: request.id, errorType: error.name });
+            }
+        }
         res.json({ ...order.toObject(), bookingNotification: notification });
-    } catch (err) { res.status(400).json({ message: err.message }); }
+    } catch (err) {
+        if (isCheckoutTimeout(err)) return res.status(503).json({ message: 'The database is busy. Retry approval using the same booking reference.' });
+        res.status(err.status || 400).json({ message: err.message });
+    }
+});
+
+router.post('/booking-requests/:id/receipt', verifyToken, async (req, res) => {
+    try {
+        const request = await BookingRequest.findOne({ id: req.params.id, status: 'Pending', decision: { $exists: false } });
+        if (!request) return res.status(409).json({ message: 'Only pending bookings can receive a pending-booking receipt.' });
+        res.json(await sendBookingReceipt(request));
+    } catch (err) { res.status(503).json({ message: 'Unable to check the pending booking. Please retry.' }); }
 });
 
 router.post('/booking-requests/:id/contacted-elsewhere', verifyToken, async (req, res) => {
@@ -1114,7 +1150,7 @@ router.get('/customer/requests', verifyCustomerToken, async (req, res) => {
 router.post('/customer/bookings', verifyCustomerToken, async (req, res) => {
     try {
         const saved = await saveBooking({ ...req.body, email: req.customer.email });
-        await finishBooking(req, res, saved);
+        await finishBooking(res, saved);
     } catch (err) {
         res.status(err.status || 400).json({ message: err.message });
     }

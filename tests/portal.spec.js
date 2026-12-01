@@ -258,3 +258,17 @@ test('staff can read a WhatsApp reply without a matching repair', async ({ page 
     await page.getByText('Unmatched WhatsApp replies', { exact: true }).click();
     await expect(page.getByText('Can I bring the charger?', { exact: true })).toBeVisible();
 });
+
+test('staff can check a missed pending WhatsApp receipt from Incoming bookings', async ({ page }) => {
+    await setup(page);
+    let attempts = 0;
+    await page.route('**/api/booking-requests/REQ-2041/receipt', route => {
+        attempts++;
+        return route.fulfill({ json: { state: 'sent' } });
+    });
+    await page.goto('http://127.0.0.1:5173/admin');
+    await page.getByRole('navigation').getByRole('button', { name: 'Incoming bookings' }).click();
+    await page.getByRole('button', { name: 'Check or retry receipt' }).click();
+    await expect(page.getByText('WhatsApp receipt accepted by Wasender.')).toBeVisible();
+    expect(attempts).toBe(1);
+});

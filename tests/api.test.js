@@ -363,25 +363,38 @@ test('unmatched WhatsApp replies are retained once for staff and exact UK number
     assert.equal((await Order.findOne({ id: 'RT-match' })).notifications.length, 1);
 });
 
-test('serverless booking response succeeds while the receipt provider is still pending', async t => {
+test('a saved booking records its receipt result before responding and staff can retry safely', async t => {
     configureWasender(t);
-    let finishSend, work;
-    const provider = new Promise(resolve => { finishSend = resolve; });
-    app.locals.waitUntil = promise => { work = promise; };
     const originalFetch = globalThis.fetch;
-    t.mock.method(globalThis, 'fetch', (url, options) => String(url) === process.env.WASENDER_API_URL ? provider : originalFetch(url, options));
-    try {
-        const response = await originalFetch(base + '/booking-requests', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ...booking, phone: '07700900000' }), signal: AbortSignal.timeout(3000)
-        });
-        assert.equal(response.status, 201);
-        assert.ok(await BookingRequest.exists({ id: booking.id }));
-        assert.ok(work);
-    } finally {
-        finishSend(new Response('{}', { status: 422 }));
-        await work;
-        delete app.locals.waitUntil;
-    }
+    let sends = 0;
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        if (String(url) !== process.env.WASENDER_API_URL) return originalFetch(url, options);
+        sends++;
+        return new Response('{}', { status: sends === 1 ? 429 : 201 });
+    });
+    const response = await call('/booking-requests', { ...booking, phone: '07700900000' }, null);
+    assert.equal(response.status, 201);
+    assert.equal(sends, 1);
     assert.equal((await BookingRequest.findOne({ id: booking.id })).receiptIssue.state, 'failed');
+    const path = '/booking-requests/' + booking.id + '/receipt';
+    assert.equal((await call(path, {}, customer)).status, 403);
+    for (let i = 0; i < 2; i++) assert.equal((await (await call(path, {})).json()).state, 'sent');
+    assert.equal(sends, 2);
+    assert.equal((await BookingRequest.findOne({ id: booking.id })).receiptIssue, undefined);
+    await call('/booking-requests/' + booking.id + '/approve', {});
+    assert.equal((await call(path, {})).status, 409);
+});
+
+test('approval recovers a transient pool checkout timeout and preserves the job on notification failure', async t => {
+    configureWasender(t);
+    await BookingRequest.create({ ...booking, phone: '07700900000' });
+    const timeout = Object.assign(new Error('Timed out while checking out a connection from connection pool'), { name: 'MongoWaitQueueTimeoutError' });
+    t.mock.method(BookingRequest, 'findOneAndUpdate', () => { throw timeout; }, { times: 1 });
+    t.mock.method(Settings, 'findOne', () => { throw timeout; });
+    const response = await call('/booking-requests/' + booking.id + '/approve', {});
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).bookingNotification.state, 'unconfirmed');
+    assert.equal((await BookingRequest.findOne({ id: booking.id })).status, 'Approved');
+    assert.equal(await Order.countDocuments(), 1);
+    assert.equal(await Appointment.countDocuments(), 1);
 });

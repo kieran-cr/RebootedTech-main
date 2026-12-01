@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 
 const OrderSchema = new mongoose.Schema({
     id: { type: String, required: true, unique: true },
-    requestId: { type: String },
+    requestId: { type: String, index: true, sparse: true },
     approvalKey: { type: String, unique: true, sparse: true },
     legacyIds: [{ type: String }],
     customer: { type: String, required: true },

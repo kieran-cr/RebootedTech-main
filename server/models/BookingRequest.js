@@ -21,4 +21,6 @@ const BookingRequestSchema = new mongoose.Schema({
     timestamp: { type: String }
 }, { timestamps: true });
 
+BookingRequestSchema.index({ appointmentDate: 1, appointmentSlot: 1 });
+
 export default mongoose.model('BookingRequest', BookingRequestSchema);
