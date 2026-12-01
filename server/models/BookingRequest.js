@@ -5,6 +5,7 @@ const BookingRequestSchema = new mongoose.Schema({
     decision: { type: String, enum: ['Approved', 'Declined'] },
     alternative: { type: String },
     contactedElsewhere: { at: Date, by: String },
+    receiptIssue: { type: new mongoose.Schema({ state: String, message: String }, { _id: false }) },
     bookingNotification: { state: String, message: String },
     slotKey: { type: String, unique: true, sparse: true },
     id: { type: String, required: true, unique: true },

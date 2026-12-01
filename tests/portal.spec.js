@@ -52,7 +52,7 @@ test('public booking failure keeps details and retry uses the same reference wit
         const req = route.request(); const path = new URL(req.url()).pathname;
         if (path.endsWith('/booking-requests')) {
             const body = req.postDataJSON(); attempts.push(body);
-            return route.fulfill(attempts.length === 1 ? { status: 500, json: { message: 'Booking could not be saved. Please retry.' } } : { status: 201, json: body });
+            return route.fulfill(attempts.length === 1 ? { status: 500, json: { message: 'Booking could not be saved. Please retry.' } } : { status: 201, json: { ...body, appointmentDate: '2026-12-01T12:00:00Z', appointmentSlot: '10:00 AM' } });
         }
         if (path.endsWith('/appointments') && req.method() === 'POST') appointmentWrites.push(req.postDataJSON());
         await route.fulfill({ json: path.endsWith('/settings/public') ? {} : [] });
@@ -72,6 +72,8 @@ test('public booking failure keeps details and retry uses the same reference wit
     await expect(page.getByText(attempts[0].id, { exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Booking request received' })).toBeVisible();
     await expect(page.getByText(/Your booking request is pending validation/)).toBeVisible();
+    await expect(page.getByText('Tuesday, 1 December 2026')).toBeVisible();
+    await expect(page.getByText('10:00 AM', { exact: true })).toBeVisible();
     expect(attempts).toHaveLength(2); expect(attempts[0].id).toBe(attempts[1].id); expect(appointmentWrites).toEqual([]);
 });
 test('failed manual repair creation retains the form and shows an error', async ({ page }) => {
@@ -181,7 +183,7 @@ test('admin can decline with an alternative time and retry a failed WhatsApp mes
     await page.getByLabel('Alternative day and time').fill('Tuesday 3 November at 2 PM');
     await page.getByRole('button', { name: 'Decline and message customer' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'Booking declined.' })).toContainText('Wasender rejected');
-    await page.getByRole('button', { name: 'Retry message' }).click();
+    await page.getByRole('row').filter({ hasText: 'Jamie Taylor' }).getByRole('button', { name: 'Retry message' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'Booking declined.' })).toContainText('Customer WhatsApp message sent');
     expect(attempts).toEqual([{ alternative: 'Tuesday 3 November at 2 PM' }, { alternative: 'Tuesday 3 November at 2 PM' }]);
 });
@@ -208,4 +210,51 @@ test('approved bookings can be marked contacted elsewhere and stay cleared after
     await expect(page.getByRole('status').filter({ hasText: 'Booking approved.' })).toContainText('Customer contacted elsewhere');
     await page.getByRole('button', { name: /Refresh$/ }).click();
     await expect(page.getByText('No pending booking requests.')).toBeVisible();
+});
+
+test('a saved booking appears in an active search even if inventory is offline', async ({ page }) => {
+    await setup(page);
+    let newRequests = [];
+    await page.route('**/api/booking-requests', route => route.fulfill({ json: { data: newRequests } }));
+    await page.goto('http://127.0.0.1:5173/admin');
+    const search = page.getByPlaceholder(/Search all jobs/);
+    await search.fill('Jamie Taylor');
+    await expect(page.getByRole('button', { name: /Refresh$/ })).toBeEnabled();
+    await page.route('**/api/inventory', route => route.abort('failed'));
+    newRequests = requests;
+    await page.getByRole('button', { name: /Refresh$/ }).click();
+    await expect(page.getByText('Pending Booking Requests (1)', { exact: false })).toBeVisible();
+    await page.getByRole('navigation').getByRole('button', { name: 'Incoming bookings' }).click();
+    await expect(page.getByText('Jamie Taylor', { exact: true }).last()).toBeVisible();
+});
+
+test('schedule waits for the selected date before enabling actions', async ({ page }) => {
+    await setup(page);
+    let heldRoute;
+    await page.route('**/api/appointments?date=*', async route => {
+        if (!heldRoute) { heldRoute = route; return; }
+        await route.fulfill({ json: [{ _id: 'new', timeSlot: '10:00 AM', customerName: 'Selected day customer', serviceType: 'Repair drop-off' }] });
+    });
+    await page.goto('http://127.0.0.1:5173/admin');
+    await expect(page.getByText('1 incoming booking to review')).toBeVisible();
+    await page.getByRole('navigation').getByRole('button', { name: 'Schedule' }).click();
+    await expect.poll(() => Boolean(heldRoute)).toBe(true);
+    await expect(page.getByRole('button', { name: 'Block Day' })).toBeDisabled();
+    await expect(page.getByText('No bookings for this date.')).toHaveCount(0);
+    await page.locator('.react-datepicker__day:not(.react-datepicker__day--selected):not(.react-datepicker__day--outside-month)').first().click();
+    await expect(page.getByText('Selected day customer')).toBeVisible();
+    await heldRoute.fulfill({ json: [] });
+    await expect(page.getByText('Selected day customer')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Block Day' })).toBeEnabled();
+});
+
+test('staff can read a WhatsApp reply without a matching repair', async ({ page }) => {
+    await setup(page);
+    await page.route('**/api/admin/unmatched-replies', route => route.fulfill({ json: [
+        { _id: 'reply1', phone: '447700900012', text: 'Can I bring the charger?', createdAt: '2026-12-01T10:00:00Z' }
+    ] }));
+    await page.goto('http://127.0.0.1:5173/admin');
+    await page.getByRole('navigation').getByRole('button', { name: 'Messages', exact: true }).click();
+    await page.getByText('Unmatched WhatsApp replies', { exact: true }).click();
+    await expect(page.getByText('Can I bring the charger?', { exact: true })).toBeVisible();
 });

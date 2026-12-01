@@ -2,6 +2,8 @@ import { sendWasenderMessage } from './wasender.js';
 import Settings from '../models/Settings.js';
 import MessageDispatch from '../models/MessageDispatch.js';
 
+export const customerPortalUrl = 'https://rebooted-tech.co.uk/portal';
+
 export async function sendSMS(phone, text, settings) {
     let to = phone.replace(/[^0-9+]/g, '');
     if (to.startsWith('0')) to = '+44' + to.slice(1);
@@ -23,14 +25,14 @@ export function bookingMessage(request, event, settings) {
         : event === 'approved'
             ? `your booking is confirmed.${slot ? ` Drop-off: ${slot}.` : ''}${settings.companyAddress ? ` Location: ${settings.companyAddress}.` : ''}`
             : `we cannot accept your requested booking${slot ? ` for ${slot}` : ''}. Suggested alternative: ${request.alternative}. This is a suggestion, not a confirmed appointment. Please contact us or submit a new booking request for a suitable time.`;
-    return `${intro}${detail} Ref: ${request.id}. ${settings.companyName || 'Rebooted Tech'}. ${(process.env.APP_URL || 'https://rebooted-repairs.co.uk')}/portal`;
+    return `${intro}${detail} Ref: ${request.id}. ${settings.companyName || 'Rebooted Tech'}. ${customerPortalUrl}`;
 }
 
 // Durable provider claims avoid duplicate texts on retries, including uncertain timeouts.
 export async function notifyBooking(request, event, deliver = sendWasenderMessage) {
-    const settings = await Settings.findOne() || {};
     if (!request.phone) return { state: 'failed', message: 'Customer has no phone number. Contact them directly.' };
     if (!process.env.WASENDER_API_KEY) return { state: 'failed', message: 'WhatsApp is not configured. Set the existing Wasender API key on the server, then retry the message.' };
+    const settings = await Settings.findOne().select('companyAddress companyName').lean() || {};
     const id = `booking:${request.id}:${event}`;
     await MessageDispatch.init();
     try { await MessageDispatch.create({ id, orderId: request.id, channel: 'WHATSAPP', text: bookingMessage(request, event, settings) }); }

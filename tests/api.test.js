@@ -7,23 +7,23 @@ import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
 import express from 'express';
 import jwt from 'jsonwebtoken';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import router from '../server/routes/api.js';
 import BookingRequest from '../server/models/BookingRequest.js';
 import Appointment from '../server/models/Appointment.js';
 import Order from '../server/models/Order.js';
 import { prepareBooking } from '../server/services/bookings.js';
 import { checkedFetch } from '../src/lib/api.js';
-let mongo, server, base;
+let mongo, server, base, app;
 const staff = jwt.sign({ username: 'tester', role: 'admin' }, 'dev_secret_key_change_in_prod');
 const customer = jwt.sign({ email: 'customer@example.com', role: 'customer' }, 'dev_secret_key_change_in_prod');
 const booking = { id: 'REQ-TEST', customer: 'Test Customer', email: 'customer@example.com', device: 'iPhone 15', issue: 'Broken screen', appointmentDate: '2026-10-12T10:00:00.000Z', appointmentSlot: '11:00 AM' };
 const call = (path, body, token = staff, method = body ? 'POST' : 'GET') => fetch(`${base}${path}`, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
 before(async () => {
-    mongo = await MongoMemoryServer.create();
+    mongo = await MongoMemoryReplSet.create();
     await mongoose.connect(mongo.getUri());
     await Promise.all([BookingRequest.init(), Appointment.init(), Order.init()]);
-    const app = express(); app.use(express.json()); app.use('/api', router);
+    app = express(); app.use(express.json()); app.use('/api', router);
     server = app.listen(0); base = `http://127.0.0.1:${server.address().port}/api`;
 });
 after(async () => { await new Promise(resolve => server?.close(resolve)); await mongoose.disconnect(); await mongo?.stop(); });
@@ -315,4 +315,73 @@ test('WhatsApp missing-number errors explain the contact action plainly', () => 
     assert.match(message, /contacted elsewhere/);
     assert.doesNotMatch(message, /JID|HTTP/);
     assert.match(wasenderFailure(422, JSON.stringify({ message: 'Text is required' }), 'secret'), /Text is required/);
+});
+
+test('a booking and a simultaneous staff block can only reserve a slot once', async () => {
+    const block = { date: booking.appointmentDate, timeSlot: booking.appointmentSlot, serviceType: 'BLOCKED' };
+    const results = await Promise.all([call('/booking-requests', booking, null), call('/appointments', block)]);
+    assert.deepEqual(results.map(r => r.status).sort(), [201, 409]);
+    assert.equal(await BookingRequest.countDocuments() + await Appointment.countDocuments(), 1);
+    assert.equal((await (await call('/appointments')).json()).length, 1);
+});
+
+test('a retry with changed booking details conflicts and preserves the original request', async () => {
+    assert.equal((await call('/booking-requests', booking, null)).status, 201);
+    for (const change of [{ appointmentSlot: '10:00 AM' }, { appointmentDate: '2026-10-13' }, { issue: 'Battery' }]) {
+        const response = await call('/booking-requests', { ...booking, ...change }, null);
+        assert.equal(response.status, 409);
+        assert.match((await response.json()).message, /saved booking with different details/);
+    }
+    const saved = await BookingRequest.findOne({ id: booking.id });
+    assert.equal(saved.appointmentSlot, booking.appointmentSlot);
+    assert.equal(saved.issue, booking.issue);
+});
+
+test('retrying a notification after cancellation leaves the slot available for its new booking', async () => {
+    await call('/booking-requests', booking, null);
+    await call('/booking-requests/' + booking.id + '/approve', {});
+    const appointment = await Appointment.findOne({ requestId: booking.id });
+    await call('/appointments/' + appointment._id, null, staff, 'DELETE');
+    assert.equal((await call('/booking-requests', { ...booking, id: 'REQ-REPLACEMENT' }, null)).status, 201);
+    assert.equal((await call('/booking-requests/' + booking.id + '/approve', {})).status, 200);
+    const calendar = await (await call('/appointments')).json();
+    assert.deepEqual(calendar.map(row => row.requestId), ['REQ-REPLACEMENT']);
+});
+
+test('unmatched WhatsApp replies are retained once for staff and exact UK numbers route to the order', async () => {
+    const payload = { event: 'messages.received', data: { messages: { key: { id: 'reply-unique', cleanedSenderPn: '447700900012' }, messageBody: 'Can I bring the charger?' } } };
+    await Order.create({ id: 'RT-other', customer: 'Other', device: 'Phone', phone: '900012' });
+    for (let i = 0; i < 2; i++) assert.equal((await call('/webhooks/wasender', payload, null)).status, 200);
+    assert.equal((await call('/admin/unmatched-replies', null, customer)).status, 403);
+    const rows = await (await call('/admin/unmatched-replies')).json();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].text, payload.data.messages.messageBody);
+    assert.equal((await Order.findOne({ id: 'RT-other' })).notifications.length, 0);
+    await Order.create({ id: 'RT-match', customer: 'Matched', device: 'Laptop', phone: '07700 900012' });
+    payload.data.messages.key.id = 'second-reply';
+    for (let i = 0; i < 2; i++) assert.equal((await call('/webhooks/wasender', payload, null)).status, 200);
+    assert.equal((await Order.findOne({ id: 'RT-match' })).notifications.length, 1);
+});
+
+test('serverless booking response succeeds while the receipt provider is still pending', async t => {
+    configureWasender(t);
+    let finishSend, work;
+    const provider = new Promise(resolve => { finishSend = resolve; });
+    app.locals.waitUntil = promise => { work = promise; };
+    const originalFetch = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', (url, options) => String(url) === process.env.WASENDER_API_URL ? provider : originalFetch(url, options));
+    try {
+        const response = await originalFetch(base + '/booking-requests', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...booking, phone: '07700900000' }), signal: AbortSignal.timeout(3000)
+        });
+        assert.equal(response.status, 201);
+        assert.ok(await BookingRequest.exists({ id: booking.id }));
+        assert.ok(work);
+    } finally {
+        finishSend(new Response('{}', { status: 422 }));
+        await work;
+        delete app.locals.waitUntil;
+    }
+    assert.equal((await BookingRequest.findOne({ id: booking.id })).receiptIssue.state, 'failed');
 });

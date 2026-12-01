@@ -15,6 +15,7 @@ const AdminDashboard = ({
     orders,
     setOrders,
     bookingRequests,
+    bookingListState,
     onApproveRequest,
     onContactedElsewhere,
     onRejectRequest,
@@ -121,11 +122,9 @@ const AdminDashboard = ({
     const [selectedCustomer, setSelectedCustomer] = useState(null);
     const [showPortalSignups, setShowPortalSignups] = useState(false);
     const [selectedBrand, setSelectedBrand] = useState('');
-    const [appointments, setAppointments] = useState([]);
+    const [schedule, setSchedule] = useState(null);
     const [calendarDate, setCalendarDate] = useState(new Date());
     const [globalSearch, setGlobalSearch] = useState('');
-    const [globalSearchResults, setGlobalSearchResults] = useState(null);
-    const [isSearching, setIsSearching] = useState(false);
     const [whatsAppPhone, setWhatsAppPhone] = useState('');
     const [whatsAppText, setWhatsAppText] = useState('');
     const [whatsAppHistory, setWhatsAppHistory] = useState([]);
@@ -134,33 +133,32 @@ const AdminDashboard = ({
     const [isTestingWasender, setIsTestingWasender] = useState(false);
     const [wasenderTestStatus, setWasenderTestStatus] = useState(null);
 
-    useEffect(() => {
-        if (activeTab === 'calendar') {
-            const fetchAppointments = async () => {
-                try {
-                    const res = await checkedFetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/appointments?date=${calendarDate.toISOString()}`, { headers: { Authorization: `Bearer ${localStorage.getItem('rebooted_token')}` } });
-                    const data = await res.json();
-                    setAppointments(data);
-                } catch (err) {
-                    setActionError(err.message);
-                }
-            };
-            fetchAppointments();
-        }
-    }, [activeTab, calendarDate, calendarVersion, bookingRequests]);
+    const calendarKey = calendarDate.toISOString();
+    const currentSchedule = schedule?.date === calendarKey && schedule.version === calendarVersion ? schedule : null;
+    const appointments = currentSchedule?.rows || [];
+    const scheduleReady = !!currentSchedule?.rows;
 
-    const handleDeleteAppointment = async (id) => {
-        if (!window.confirm("Cancel this appointment?")) return;
-        try {
-            await checkedFetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/appointments/${id}`, {
-                method: 'DELETE',
-                headers: { 'Authorization': `Bearer ${localStorage.getItem('rebooted_token')}` }
-            });
-            setAppointments(appointments.filter(a => a._id !== id));
-        } catch (err) {
-            console.error(err);
-        }
-    };
+    useEffect(() => {
+        if (activeTab !== 'calendar') return;
+        const controller = new AbortController();
+        const load = async () => {
+            try {
+                const response = await checkedFetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/appointments?date=${calendarKey}`, {
+                    signal: controller.signal,
+                    headers: { Authorization: `Bearer ${localStorage.getItem('rebooted_token')}` }
+                });
+                const rows = await response.json();
+                if (!controller.signal.aborted) setSchedule({ date: calendarKey, version: calendarVersion, rows });
+            } catch (err) {
+                if (!controller.signal.aborted) {
+                    setSchedule({ date: calendarKey, version: calendarVersion, error: err.message });
+                }
+            }
+        };
+        load();
+        return () => controller.abort();
+    }, [activeTab, calendarKey, calendarVersion, bookingRequests]);
+
 
     React.useEffect(() => {
         if (user?.displayName) setEditName(user.displayName);
@@ -416,14 +414,12 @@ const AdminDashboard = ({
         return matchesSearch && matchesFilter;
     });
 
-    // Search the loaded workspace synchronously; clearing a query cannot be
-    // overwritten by a slower network response for an earlier query.
-    const handleGlobalSearch = (query) => {
-        setGlobalSearch(query);
-        const term = query.trim().toLowerCase();
+    const globalSearchResults = React.useMemo(() => {
+        const term = globalSearch.trim().toLowerCase();
+        if (!term) return null;
         const matches = item => ['id', 'legacyIds', 'requestId', 'customer', 'email', 'phone', 'device'].some(key => String(item[key] || '').toLowerCase().includes(term));
-        setGlobalSearchResults(term ? { orders: orders.filter(matches), bookingRequests: bookingRequests.filter(matches) } : null);
-    };
+        return { orders: orders.filter(matches), bookingRequests: bookingRequests.filter(matches) };
+    }, [globalSearch, orders, bookingRequests]);
 
     const handleAddInventory = async (e) => {
         e.preventDefault();
@@ -500,7 +496,7 @@ const AdminDashboard = ({
             {activeTab !== 'chat' && <><section className="admin-page-heading"><div><p className="admin-eyebrow">REPAIR OPERATIONS</p><h1>{currentPage[1]}</h1><p>{currentPage[3]}</p></div><button className="btn btn-primary" onClick={() => setActiveTab('new-job')}><Plus size={17} /> New repair</button></section>
             <div className="admin-metrics">
                 {[
-                    ['Incoming bookings', bookingRequests.length, 'Awaiting your review', 'requests', Inbox],
+                    ['Incoming bookings', bookingListState !== 'ready' && !bookingRequests.length ? '—' : bookingRequests.length, 'Awaiting your review', 'requests', Inbox],
                     ['Active repairs', stats.activeJobs, 'In your workshop', 'orders', Wrench],
                     ['Ready for collection', orders.filter(o => ['Fixed', 'Awaiting Collection'].includes(o.status)).length, 'Ready to return to customers', 'orders', CheckCircle2],
                     ['Total revenue', new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' }).format(stats.totalRevenue), 'Collected repairs · all time', 'analytics', BarChart3]
@@ -508,8 +504,6 @@ const AdminDashboard = ({
             </div>
             {bookingNotice && <div className="glass" role="status" style={{ padding: '1rem', marginBottom: '1rem' }}>
                 Booking {bookingNotice.approve ? 'approved' : 'declined'}. {bookingNotice.state === 'sent' ? 'Customer WhatsApp message sent.' : bookingNotificationMessage(bookingNotice.message)}
-                {bookingNotice.approve && ['failed', 'unconfirmed'].includes(bookingNotice.state) && <button className="btn btn-primary" disabled={!!busyRequest} onClick={() => markContactedElsewhere(bookingNotice.id)}>Approved — customer contacted elsewhere</button>}
-                {bookingNotice.state === 'failed' && <button className="btn" disabled={!!busyRequest} onClick={() => requestAction(bookingNotice.id, bookingNotice.approve, bookingNotice.suggestion)}>Retry message</button>}
             </div>}
             {declineRequest && <form className="glass" style={{ padding: '1rem', marginBottom: '1rem' }} onSubmit={e => { e.preventDefault(); requestAction(declineRequest, false, alternative.trim()); }}>
                 <h3>Decline booking and suggest another time</h3>
@@ -591,18 +585,17 @@ const AdminDashboard = ({
                         className="input-tracking"
                         style={{ maxWidth: '100%', flex: 1, border: 'none', background: 'transparent', fontSize: '0.95rem' }}
                         value={globalSearch}
-                        onChange={(e) => handleGlobalSearch(e.target.value)}
+                        onChange={(e) => setGlobalSearch(e.target.value)}
                         id="global-search-input"
                     />
                     {globalSearch && (
                         <button
-                            onClick={() => { setGlobalSearch(''); setGlobalSearchResults(null); }}
+                            onClick={() => { setGlobalSearch(''); }}
                             style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '1.1rem', opacity: 0.5, padding: '0.25rem' }}
                         >
                             ✕
                         </button>
                     )}
-                    {isSearching && <span className="animate-spin" style={{ fontSize: '1rem' }}>⏳</span>}
                 </div>
 
                 {/* Global Search Results Dropdown */}
@@ -629,7 +622,7 @@ const AdminDashboard = ({
                                         onMouseEnter={e => e.currentTarget.style.background = 'var(--bg-subtle)'}
                                         onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
                                         onClick={() => {
-                                            setGlobalSearch(''); setGlobalSearchResults(null);
+                                            setGlobalSearch('');
                                             if (order.status === 'Collected') {
                                                 setActiveTab('completed');
                                                 setSearchTerm(order.id);
@@ -678,7 +671,7 @@ const AdminDashboard = ({
                                         onMouseEnter={e => e.currentTarget.style.background = 'var(--bg-subtle)'}
                                         onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
                                         onClick={() => {
-                                            setGlobalSearch(''); setGlobalSearchResults(null);
+                                            setGlobalSearch('');
                                             setActiveTab('requests');
                                         }}
                                     >
@@ -1240,7 +1233,7 @@ const AdminDashboard = ({
                         <tbody>
                             {bookingRequests.length === 0 ? (
                                 <tr>
-                                    <td colSpan="5" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-muted)' }}>No pending booking requests.</td>
+                                    <td colSpan="5" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-muted)' }}>{bookingListState === 'error' ? 'Could not load incoming bookings. Retry refresh to check for requests.' : bookingListState === 'loading' ? 'Loading incoming bookings…' : 'No pending booking requests.'}</td>
                                 </tr>
                             ) : !bookingRequests.some(request => ['id', 'customer', 'device', 'email', 'phone'].some(key => String(request[key] || '').toLowerCase().includes(requestSearch.toLowerCase()))) ? <tr><td colSpan="5" style={{ padding: '2rem', textAlign: 'center' }}>No bookings match your search. <button className="btn" onClick={() => setRequestSearch('')}>Clear search</button></td></tr> : (
                                 bookingRequests.filter(request => ['id', 'customer', 'device', 'email', 'phone'].some(key => String(request[key] || '').toLowerCase().includes(requestSearch.toLowerCase()))).map(request => (
@@ -1252,7 +1245,7 @@ const AdminDashboard = ({
                                             <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{request.phone}</div>
                                         </td>
                                         <td style={{ padding: '1.5rem 1rem' }}>{request.device}<small className="admin-appointment">{request.appointmentDate ? new Date(request.appointmentDate).toLocaleDateString('en-GB') : 'No drop-off scheduled'} {request.appointmentSlot || ''}</small></td>
-                                        <td style={{ padding: '1.5rem 1rem', fontSize: '0.9rem', maxWidth: '300px' }}>{request.issue}</td>
+                                        <td style={{ padding: '1.5rem 1rem', fontSize: '0.9rem', maxWidth: '300px' }}>{request.issue}{request.receiptIssue && <p><strong>WhatsApp receipt</strong> {request.receiptIssue.message}</p>}</td>
                                         <td style={{ padding: '1.5rem 1rem', display: 'flex', gap: '0.5rem' }}>
                                             {['Approved', 'Declined'].includes(request.status) ? <div>
                                                 <strong>{request.status}</strong><p>{bookingNotificationMessage(request.bookingNotification?.message)}</p>
@@ -1869,7 +1862,7 @@ const AdminDashboard = ({
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
                                 <h3 style={{ margin: 0 }}>Appointments for {calendarDate.toDateString()}</h3>
                                 <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                    <button onClick={async () => {
+                                    <button disabled={!scheduleReady} onClick={async () => {
                                         if (!confirm(`Block all remaining slots for ${calendarDate.toDateString()}?`)) return;
                                         const slots = ["09:00 AM", "09:30 AM", "10:00 AM", "10:30 AM", "11:00 AM", "11:30 AM", "12:00 PM", "12:30 PM", "01:00 PM", "01:30 PM", "02:00 PM", "02:30 PM", "03:00 PM", "03:30 PM", "04:00 PM", "04:30 PM", "05:00 PM"];
                                         const results = await Promise.allSettled(slots.filter(slot => !appointments.some(a => a.timeSlot === slot)).map(slot => checkedFetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/appointments`, {
@@ -1893,7 +1886,7 @@ const AdminDashboard = ({
                                         <option key={slot} value={slot}>{slot}</option>
                                     ))}
                                 </select>
-                                <button onClick={async () => {
+                                <button disabled={!scheduleReady} onClick={async () => {
                                     const slot = document.getElementById('blockSlotSelect').value;
                                     if (!slot) return;
                                     try {
@@ -1912,7 +1905,11 @@ const AdminDashboard = ({
                             </div>
 
                             <div style={{ display: 'grid', gap: '1rem' }}>
-                                {appointments.length === 0 ? (
+                                {currentSchedule?.error ? (
+                                    <p role="alert">{currentSchedule.error} <button className="btn" onClick={() => setCalendarVersion(v => v + 1)}>Retry schedule</button></p>
+                                ) : !scheduleReady ? (
+                                    <p role="status">Loading appointments…</p>
+                                ) : appointments.length === 0 ? (
                                     <p style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>No bookings for this date.</p>
                                 ) : (
                                     appointments.map(app => (

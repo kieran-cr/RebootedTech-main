@@ -21,6 +21,24 @@ const lastActivity = order => {
 
 export default function AdminMessages({ orders, setOrders, selectedId, onSelect, settings, user, onInvoice, onGalleryUpload }) {
     const [query, setQuery] = useState('');
+    const [showUnmatched, setShowUnmatched] = useState(false);
+    const [unmatched, setUnmatched] = useState(null);
+    const [unmatchedError, setUnmatchedError] = useState('');
+    useEffect(() => {
+        if (!showUnmatched) return;
+        const controller = new AbortController();
+        setUnmatched(null);
+        setUnmatchedError('');
+        checkedFetch(API + '/admin/unmatched-replies', {
+            signal: controller.signal,
+            headers: { Authorization: 'Bearer ' + localStorage.getItem('rebooted_token') }
+        }).then(response => response.json()).then(rows => {
+            if (!controller.signal.aborted) setUnmatched(rows);
+        }).catch(err => {
+            if (!controller.signal.aborted) setUnmatchedError(err.message);
+        });
+        return () => controller.abort();
+    }, [showUnmatched]);
     const [filter, setFilter] = useState('Open');
     const [tab, setTab] = useState('conversation');
     const [details, setDetails] = useState(false);
@@ -121,6 +139,13 @@ export default function AdminMessages({ orders, setOrders, selectedId, onSelect,
             <label className="messages-search"><Search size={16} /><input aria-label="Search conversations" placeholder="Search customers or repairs" value={query} onChange={e => setQuery(e.target.value)} /></label>
             <div className="messages-filters" aria-label="Conversation filters">{['Open', 'Unread', 'Waiting', 'Archived'].map(value => <button key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{value}</button>)}</div>
             <div className="messages-thread-list">
+                <details onToggle={event => setShowUnmatched(event.currentTarget.open)}>
+                    <summary>Unmatched WhatsApp replies</summary>
+                    {unmatchedError ? <p role="alert">{unmatchedError}</p> : unmatched === null ? <p>Loading replies…</p> : unmatched.length === 0 ? <p>No unmatched replies.</p> : <>
+                        <small>Latest 50 replies</small>
+                        {unmatched.map(reply => <article key={reply._id}><strong>+{reply.phone}</strong> · <time>{stamp(reply.createdAt)}</time><p>{reply.text}</p></article>)}
+                    </>}
+                </details>
                 {conversations.length === 0 && <div className="messages-empty-list"><Inbox size={26} /><strong>No {filter.toLowerCase()} conversations{query ? ' match your search' : ''}</strong><p>{filter === 'Unread' ? 'You’re all caught up.' : 'Try another filter or customer name.'}</p><button onClick={() => { setQuery(''); setFilter('Open'); }}>Show open conversations</button></div>}
                 {conversations.map(item => <button className={`messages-thread ${selectedId === item.id ? 'selected' : ''}`} key={item.id} onClick={() => { onSelect(item.id); setDetails(false); }} aria-current={selectedId === item.id ? 'true' : undefined}>
                     <span className="messages-avatar">{(item.customer || '?').split(' ').map(p => p[0]).slice(0, 2).join('')}</span>

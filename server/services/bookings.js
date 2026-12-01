@@ -1,3 +1,6 @@
+import mongoose from 'mongoose';
+import Appointment from '../models/Appointment.js';
+import BookingRequest from '../models/BookingRequest.js';
 import { shortReference } from '../../shared/references.js';
 
 export function londonDay(value) {
@@ -25,6 +28,7 @@ export function prepareBooking(body) {
     const data = { ...body, customer, device, email: String(body.email || '').trim().toLowerCase(), id: body.id || shortReference('REQ') };
     delete data.slotKey;
     delete data.decision;
+    delete data.receiptIssue;
     delete data.bookingNotification;
     delete data.contactedElsewhere;
     delete data.alternative;
@@ -39,30 +43,62 @@ export function prepareBooking(body) {
     return data;
 }
 
-// Booking requests are the source of truth for repair drop-offs. Calendar entries
-// are derived from these records, so a second browser request cannot lose the job.
-export async function saveBooking(body, { BookingRequest, Appointment }) {
+// Both collections use the same document to serialize writes for a London slot.
+// Occupancy still comes from the original booking and appointment records,
+// including records created before these locks existed.
+const SlotLock = mongoose.model('SlotLock', new mongoose.Schema({
+    _id: String,
+    revision: Number
+}));
+
+export async function withSlotWrite(date, slot, write) {
+    const key = londonDay(date) + ':' + slot;
+    // Ensure the lock exists before taking a transaction snapshot.
+    try {
+        await SlotLock.updateOne({ _id: key }, { $setOnInsert: { revision: 0 } }, { upsert: true });
+    } catch (err) {
+        if (err.code !== 11000) throw err;
+    }
+    return mongoose.connection.transaction(async session => {
+        await SlotLock.updateOne({ _id: key }, { $inc: { revision: 1 } }, { session });
+        return write(session);
+    });
+}
+
+export async function assertSlotAvailable(date, slot, session) {
+    const { start, end } = bookingDayRange(date);
+    const range = { $gte: start, $lt: end };
+    const occupied = await Appointment.exists({ date: range, timeSlot: slot, status: { $ne: 'Cancelled' } }).session(session)
+        || await BookingRequest.exists({ appointmentDate: range, appointmentSlot: slot, status: { $nin: ['Approved', 'Declined'] } }).session(session);
+    if (occupied) throw Object.assign(new Error('That slot is already booked. Please choose another time.'), { status: 409 });
+}
+
+function verifyRetry(previous, data) {
+    const fields = ['customer', 'email', 'device', 'phone', 'issue', 'photo', 'appointmentSlot'];
+    const day = value => value ? londonDay(value) : '';
+    if (fields.some(key => (previous[key] || '') !== (data[key] || ''))
+        || (previous.priority || 'Normal') !== (data.priority || 'Normal')
+        || day(previous.appointmentDate) !== day(data.appointmentDate)) {
+        throw Object.assign(new Error('This reference already belongs to a saved booking with different details. Check your original booking before requesting a change.'), { status: 409 });
+    }
+    return previous;
+}
+
+export async function saveBooking(body) {
     const data = prepareBooking(body);
     await BookingRequest.init();
-    const previous = await BookingRequest.findOne({ id: data.id });
-    if (previous) {
-        if (previous.email !== data.email || previous.customer !== data.customer || previous.device !== data.device) throw new Error('Booking reference already used. Please start a new booking.');
-        return previous;
-    }
-    if (data.slotKey) {
-        const { start, end } = bookingDayRange(data.appointmentDate);
-        const existing = await Appointment.findOne({ date: { $gte: start, $lt: end }, timeSlot: data.appointmentSlot, status: { $ne: 'Cancelled' } });
-        const legacy = await BookingRequest.findOne({ appointmentDate: { $gte: start, $lt: end }, appointmentSlot: data.appointmentSlot, status: { $nin: ['Approved', 'Declined'] } });
-        if (legacy?.id === data.id) return legacy;
-        if (existing || legacy) throw Object.assign(new Error('That slot is already booked. Please choose another time.'), { status: 409 });
-    }
-    try { return await new BookingRequest(data).save(); }
-    catch (error) {
-        if (error.code === 11000) {
-            const retry = await BookingRequest.findOne({ id: data.id, email: data.email, customer: data.customer, device: data.device });
-            if (retry) return retry;
-            throw Object.assign(new Error('That slot is already booked. Please choose another time.'), { status: 409 });
-        }
-        throw error;
+    const save = async session => {
+        const previous = await BookingRequest.findOne({ id: data.id }).session(session);
+        if (previous) return verifyRetry(previous, data);
+        if (data.slotKey) await assertSlotAvailable(data.appointmentDate, data.appointmentSlot, session);
+        return new BookingRequest(data).save({ session });
+    };
+    try {
+        return data.slotKey ? await withSlotWrite(data.appointmentDate, data.appointmentSlot, save) : await save(null);
+    } catch (err) {
+        if (err.code !== 11000) throw err;
+        const previous = await BookingRequest.findOne({ id: data.id });
+        if (previous) return verifyRetry(previous, data);
+        throw Object.assign(new Error('That slot is already booked. Please choose another time.'), { status: 409 });
     }
 }

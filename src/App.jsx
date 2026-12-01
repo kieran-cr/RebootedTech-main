@@ -33,7 +33,6 @@ function App() {
     const [currentOrder, setCurrentOrder] = useState(null);
     const [notifications, setNotifications] = useState([]);
     const [orders, setOrders] = useState([]);
-    const [lastBookingId, setLastBookingId] = useState(null);
     const [bookingRequests, setBookingRequests] = useState([]);
     const [quotes, setQuotes] = useState([]);
     const [darkMode, setDarkMode] = useState(() => localStorage.getItem('rebooted_darkMode') === 'true');
@@ -153,8 +152,10 @@ function App() {
     // --- DATA FETCHING (Protected) ---
     const [isLoading, setIsLoading] = useState(false);
     const [dataError, setDataError] = useState('');
+    const [bookingListState, setBookingListState] = useState('loading');
     const [lastSynced, setLastSynced] = useState(null);
     const fetching = React.useRef(false);
+    const bookingRevision = React.useRef(0);
 
     const extractArrayPayload = (payload) => {
         if (Array.isArray(payload)) return payload;
@@ -187,14 +188,34 @@ function App() {
         const headers = { 'Authorization': `Bearer ${token}` };
 
         try {
-            // Fetch all endpoints in parallel
-            const [ordersRes, bookingsRes, quotesRes, invRes, settingsRes] = await Promise.all([
+            // Publish bookings as soon as their own response arrives.
+            const refreshBookings = async () => {
+                const revision = bookingRevision.current;
+                try {
+                    const response = await fetch(`${API_BASE}/booking-requests`, { headers, signal: AbortSignal.timeout(20000) });
+                    if (response.ok) {
+                        const payload = await response.json();
+                        const rows = Array.isArray(payload) ? payload : payload?.data;
+                        if (!Array.isArray(rows)) throw new Error('Invalid booking list');
+                        if (localStorage.getItem('rebooted_token') === token && revision === bookingRevision.current) {
+                            setBookingRequests(rows);
+                            setBookingListState('ready');
+                        }
+                    } else if (localStorage.getItem('rebooted_token') === token) setBookingListState('error');
+                    return response;
+                } catch {
+                    if (localStorage.getItem('rebooted_token') === token) setBookingListState('error');
+                    return { ok: false };
+                }
+            };
+            // Wait for every request so a failed endpoint cannot start overlapping refreshes.
+            const [ordersRes, bookingsRes, quotesRes, invRes, settingsRes] = await Promise.allSettled([
                 fetch(`${API_BASE}/orders`, { headers }),
-                fetch(`${API_BASE}/booking-requests`, { headers }),
+                refreshBookings(),
                 fetch(`${API_BASE}/quotes`, { headers }),
                 fetch(`${API_BASE}/inventory`, { headers }),
                 fetch(`${API_BASE}/settings`, { headers })
-            ]);
+            ]).then(results => results.map(result => result.status === 'fulfilled' ? result.value : { ok: false }));
 
             // Orders (handle 401 early)
             if ([ordersRes, bookingsRes, quotesRes, invRes, settingsRes].some(r => r.status === 401 || r.status === 403)) {
@@ -213,12 +234,6 @@ function App() {
                     const refreshed = await checkedFetch(`${API_BASE}/orders`, { headers });
                     setOrders(extractArrayPayload(await refreshed.json()));
                 } else setOrders(loadedOrders);
-            }
-
-            // Bookings
-            if (bookingsRes.ok) {
-                const bookingsData = await bookingsRes.json();
-                setBookingRequests(extractArrayPayload(bookingsData));
             }
 
             // Quotes
@@ -297,7 +312,6 @@ function App() {
                 body: JSON.stringify(newRequest)
             });
             const saved = await res.json();
-            setLastBookingId(saved.id);
             setBookingRequests(prev => [saved, ...prev]);
             setNotifications([{ customer: jobData.customer, device: jobData.device, id: Date.now(), type: 'booking' }, ...notifications]);
             return saved;
@@ -449,12 +463,27 @@ function App() {
         }
     };
 
+    const updateDecidedBooking = (requestId, status, bookingNotification, alternative) => {
+        bookingRevision.current += 1;
+        const needsFollowUp = ['failed', 'unconfirmed'].includes(bookingNotification?.state);
+        const original = bookingRequests.find(request => request.id === requestId);
+        setBookingRequests(previous => {
+            if (!needsFollowUp) return previous.filter(request => request.id !== requestId);
+            const changes = { status, bookingNotification, alternative };
+            if (original && !previous.some(request => request.id === requestId)) {
+                // A refresh may have landed while the provider was sending.
+                return [{ ...original, ...changes }, ...previous];
+            }
+            return previous.map(request => request.id === requestId ? { ...request, ...changes } : request);
+        });
+    };
+
     const handleApproveRequest = async (requestId) => {
         try {
             const response = await checkedFetch(`${API_BASE}/booking-requests/${requestId}/approve`, { method: 'POST', headers: authHeaders() });
             const saved = await response.json();
             setOrders(prev => [saved, ...prev.filter(o => o.id !== saved.id)]);
-            setBookingRequests(prev => prev.filter(r => r.id !== requestId));
+            updateDecidedBooking(requestId, 'Approved', saved.bookingNotification);
             return saved.bookingNotification;
         } catch (err) { setDataError(err.message); throw err; }
     };
@@ -462,6 +491,7 @@ function App() {
     const handleContactedElsewhere = async (requestId) => {
         const response = await checkedFetch(`${API_BASE}/booking-requests/${requestId}/contacted-elsewhere`, { method: 'POST', headers: authHeaders() });
         await response.json();
+        bookingRevision.current += 1;
         setBookingRequests(prev => prev.filter(r => r.id !== requestId));
     };
 
@@ -469,7 +499,7 @@ function App() {
         try {
             const response = await checkedFetch(`${API_BASE}/booking-requests/${requestId}/decline`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ alternative }) });
             const saved = await response.json();
-            setBookingRequests(prev => prev.filter(r => r.id !== requestId));
+            updateDecidedBooking(requestId, 'Declined', saved.bookingNotification, saved.alternative || alternative);
             return saved.bookingNotification;
         } catch (err) {
             console.error("Failed to reject request:", err);
@@ -547,6 +577,7 @@ function App() {
                     orders={orders}
                     setOrders={setOrders}
                     bookingRequests={bookingRequests}
+                    bookingListState={bookingListState}
                     onApproveRequest={handleApproveRequest}
                     onContactedElsewhere={handleContactedElsewhere}
                     onRejectRequest={handleRejectRequest}
@@ -613,10 +644,9 @@ function App() {
                 />
             )}
             {view === 'booking' && <BookingView
-                onBack={() => { setView('landing'); setLastBookingId(null); }}
+                onBack={() => { setView('landing'); }}
                 onBook={handleBookJob}
                 onQuote={handleSubmitQuote}
-                bookingId={lastBookingId}
                 businessSettings={businessSettings}
             />}
 

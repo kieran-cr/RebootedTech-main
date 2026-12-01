@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import DatePicker from 'react-datepicker';
 import "react-datepicker/dist/react-datepicker.css";
 
-const BookingView = ({ onBook, onQuote, bookingId, onBack, businessSettings }) => {
+const BookingView = ({ onBook, onQuote, onBack, businessSettings }) => {
     const [mode, setMode] = useState('booking'); // 'booking' or 'quote'
     const [step, setStep] = useState(1); // 1: Date/Time, 2: Details
     const [selectedDate, setSelectedDate] = useState(new Date());
@@ -23,7 +23,7 @@ const BookingView = ({ onBook, onQuote, bookingId, onBack, businessSettings }) =
         appointmentDate: null,
         appointmentSlot: null
     });
-    const [isSubmitted, setIsSubmitted] = useState(false);
+    const [savedBooking, setSavedBooking] = useState(null);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [submitError, setSubmitError] = useState('');
     const requestId = React.useRef(shortReference('REQ'));
@@ -131,7 +131,7 @@ const BookingView = ({ onBook, onQuote, bookingId, onBack, businessSettings }) =
         try {
             const saved = await onBook({ ...bookingData, id: requestId.current, appointmentDate: selectedDate, appointmentSlot: selectedSlot });
             if (!saved?.id) throw new Error('Your booking could not be saved. Please retry.');
-            setIsSubmitted(true);
+            setSavedBooking(saved);
         } catch (err) {
             setSubmitError(err.message || 'Unable to save your booking. Please retry.');
             if (err.status === 409) setStep(1);
@@ -190,7 +190,7 @@ const BookingView = ({ onBook, onQuote, bookingId, onBack, businessSettings }) =
     }
 
     // --- Booking Submitted Confirmation ---
-    if (isSubmitted) {
+    if (savedBooking) {
         return (
             <div className="container animate-fade-in" style={{ textAlign: 'center', paddingTop: '10vh' }}>
                 <div className="glass" style={{ padding: '4rem', maxWidth: '600px', margin: '0 auto' }}>
@@ -211,15 +211,15 @@ const BookingView = ({ onBook, onQuote, bookingId, onBack, businessSettings }) =
                     <h2 style={{ fontSize: '2rem', marginBottom: '1rem' }}>Booking request received</h2>
                     <div style={{ marginBottom: '2rem' }}>
                         <div style={{ fontSize: '0.9rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>YOUR TRACKING ID</div>
-                        <div style={{ fontSize: '2.5rem', fontWeight: '900', color: 'var(--primary)', letterSpacing: '2px' }}>{bookingId ? bookingId : 'Loading...'}</div>
+                        <div style={{ fontSize: '2.5rem', fontWeight: '900', color: 'var(--primary)', letterSpacing: '2px' }}>{savedBooking.id}</div>
                     </div>
                     <div style={{ background: 'var(--bg-subtle)', padding: '1rem', borderRadius: '8px', marginBottom: '2rem' }}>
                         <div style={{ fontWeight: '700' }}>Requested drop-off appointment</div>
                         <div>
-                            {bookingData.appointmentDate ? new Date(bookingData.appointmentDate).toDateString() : "Date pending"}
+                            {savedBooking.appointmentDate ? new Date(savedBooking.appointmentDate).toLocaleDateString('en-GB', { timeZone: 'Europe/London', dateStyle: 'full' }) : "Date pending"}
                         </div>
                         <div style={{ color: 'var(--primary)', fontWeight: '800', fontSize: '1.2rem' }}>
-                            {bookingData.appointmentSlot || "Time pending"}
+                            {savedBooking.appointmentSlot || "Time pending"}
                         </div>
                     </div>
                     <div style={{ marginBottom: '2rem', padding: '1rem', background: '#f8fafc', borderRadius: '8px', border: '1px dashed var(--border)' }}>

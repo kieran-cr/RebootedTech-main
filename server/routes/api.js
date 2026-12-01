@@ -1,13 +1,14 @@
 import { sendWasenderMessage } from '../services/wasender.js';
-import { notifyBooking, sendSMS } from '../services/bookingMessages.js';
+import { customerPortalUrl, notifyBooking, sendSMS } from '../services/bookingMessages.js';
 import { approveBookingOrder, shortenOrderReferences } from '../services/orderReferences.js';
 import { exactReference, isLongOrderReference } from '../../shared/references.js';
 import { sendOrderMessage } from '../services/messages.js';
-import { saveBooking, bookingDayRange } from '../services/bookings.js';
+import { saveBooking, bookingDayRange, withSlotWrite, assertSlotAvailable } from '../services/bookings.js';
 import express from 'express';
 const router = express.Router();
 import Order from '../models/Order.js';
 import User from '../models/User.js';
+import UnmatchedReply from '../models/UnmatchedReply.js';
 import BookingRequest from '../models/BookingRequest.js';
 import Inventory from '../models/Inventory.js';
 import Quote from '../models/Quote.js';
@@ -416,11 +417,39 @@ router.get('/booking-requests', verifyToken, async (req, res) => {
     }
 });
 
+async function sendBookingReceipt(saved) {
+    if (saved.status !== 'Pending' || !saved.phone) return;
+    try {
+        const result = await notifyBooking(saved, 'received');
+        if (result.state === 'sent') {
+            await BookingRequest.updateOne({ id: saved.id }, { $unset: { receiptIssue: 1 } });
+        } else {
+            await BookingRequest.updateOne({ id: saved.id }, { $set: { receiptIssue: result } });
+            console.warn('Booking saved; WhatsApp receipt follow-up required', { bookingId: saved.id, state: result.state });
+        }
+    } catch (error) {
+        console.error('Booking saved; WhatsApp receipt processing interrupted', { bookingId: saved.id, errorType: error.name });
+        try {
+            await BookingRequest.updateOne({ id: saved.id, receiptIssue: { $exists: false } }, {
+                $set: { receiptIssue: { state: 'unconfirmed', message: 'Receipt delivery is unconfirmed. Check Wasender before contacting the customer.' } }
+            });
+        } catch (recordError) {
+            console.error('Could not record receipt status', { bookingId: saved.id, errorType: recordError.name });
+        }
+    }
+}
+
+async function finishBooking(req, res, saved) {
+    const receipt = sendBookingReceipt(saved);
+    if (req.app.locals.waitUntil) req.app.locals.waitUntil(receipt);
+    else await receipt;
+    res.status(201).json(saved);
+}
+
 router.post('/booking-requests', async (req, res) => {
     try {
-        const saved = await saveBooking(req.body, { BookingRequest, Appointment });
-        await notifyBooking(saved, 'received').catch(err => console.error('Booking receipt WhatsApp message failed:', err.message));
-        res.status(201).json(saved);
+        const saved = await saveBooking(req.body);
+        await finishBooking(req, res, saved);
     } catch (err) {
         res.status(err.status || 400).json({ message: err.message });
     }
@@ -434,13 +463,19 @@ router.post('/booking-requests/:id/approve', verifyToken, async (req, res) => {
             return existing ? res.json(existing) : res.status(409).json({ message: 'Booking is unavailable or already declined.' });
         }
         const order = await approveBookingOrder(request);
-        if (request.appointmentDate && request.appointmentSlot) {
-            await Appointment.findOneAndUpdate({ requestId: request.id }, { $setOnInsert: {
-                customerName: request.customer, contact: request.phone || request.email || 'Not supplied',
-                date: request.appointmentDate, timeSlot: request.appointmentSlot, serviceType: 'Repair drop-off'
-            } }, { upsert: true, new: true, runValidators: true });
+        const approved = { $set: { status: 'Approved' }, $unset: { slotKey: 1 } };
+        if (request.status !== 'Approved' && request.appointmentDate && request.appointmentSlot) {
+            await withSlotWrite(request.appointmentDate, request.appointmentSlot, async session => {
+                const changed = await BookingRequest.updateOne({ id: request.id, status: { $ne: 'Approved' } }, approved, { session });
+                if (!changed.modifiedCount) return;
+                await Appointment.findOneAndUpdate({ requestId: request.id }, { $setOnInsert: {
+                    customerName: request.customer, contact: request.phone || request.email || 'Not supplied',
+                    date: request.appointmentDate, timeSlot: request.appointmentSlot, serviceType: 'Repair drop-off'
+                } }, { upsert: true, runValidators: true, session });
+            });
+        } else if (request.status !== 'Approved') {
+            await BookingRequest.updateOne({ id: request.id }, approved);
         }
-        await BookingRequest.updateOne({ id: request.id }, { $set: { status: 'Approved' }, $unset: { slotKey: 1 } });
         const notification = request.contactedElsewhere?.at
             ? { state: 'contacted_elsewhere', message: 'Customer contacted elsewhere.' }
             : await notifyBooking(request, 'approved');
@@ -671,8 +706,8 @@ router.get('/appointments', (req, res, next) => req.headers.authorization ? veri
             const { start, end } = bookingDayRange(date);
             query.date = { $gte: start, $lt: end };
         }
-        const appointments = await Appointment.find(query).sort({ date: 1, timeSlot: 1 });
-        const bookings = await BookingRequest.find({ status: { $nin: ['Approved', 'Declined'] }, appointmentDate: query.date || { $exists: true }, appointmentSlot: { $ne: null } });
+        const appointments = await Appointment.find(query).select(req.user ? '' : 'requestId date timeSlot').sort({ date: 1, timeSlot: 1 }).lean();
+        const bookings = await BookingRequest.find({ status: { $nin: ['Approved', 'Declined'] }, appointmentDate: query.date || { $exists: true }, appointmentSlot: { $ne: null } }).select(req.user ? 'id customer phone email device issue appointmentDate appointmentSlot' : 'id appointmentDate appointmentSlot').lean();
         const linked = new Set(appointments.map(a => a.requestId).filter(Boolean));
         const derived = bookings.filter(b => !linked.has(b.id)).map(b => ({
             _id: b._id, id: b.id, requestId: b.id, customerName: b.customer,
@@ -697,21 +732,6 @@ router.post('/appointments', (req, res, next) => req.body.serviceType === 'BLOCK
         if (!date || !Number.isFinite(new Date(date).getTime()) || !timeSlot) return res.status(400).json({ message: 'A valid date and time slot are required.' });
 
 
-        // Basic double-booking check
-        const { start: startOfDay, end: endOfDay } = bookingDayRange(date);
-
-        const existing = await Appointment.findOne({
-            date: { $gte: startOfDay, $lt: endOfDay },
-            timeSlot: timeSlot,
-            status: { $ne: 'Cancelled' }
-        });
-
-        const pending = await BookingRequest.findOne({ status: { $nin: ['Approved', 'Declined'] }, appointmentDate: { $gte: startOfDay, $lt: endOfDay }, appointmentSlot: timeSlot });
-        if (pending) return res.status(409).json({ message: 'This slot has an incoming repair booking.' });
-        if (existing) {
-            return res.status(409).json({ message: 'Slot already booked' });
-        }
-
         // Fill defaults for blocked slots
         const appData = { ...req.body };
         if (serviceType === 'BLOCKED') {
@@ -720,15 +740,17 @@ router.post('/appointments', (req, res, next) => req.body.serviceType === 'BLOCK
             appData.status = 'BLOCKED';
         }
 
-        const appointment = new Appointment(appData);
-        const saved = await appointment.save();
+        const saved = await withSlotWrite(date, timeSlot, async session => {
+            await assertSlotAvailable(date, timeSlot, session);
+            return new Appointment(appData).save({ session });
+        });
 
-        if (saved.contact && WASENDER_API_KEY) {
+        if (serviceType !== 'BLOCKED' && saved.contact && WASENDER_API_KEY) {
             try {
                 const settings = await Settings.findOne();
                 const dateStr = saved.date ? new Date(saved.date).toDateString() : '';
                 const ref = saved.requestId || saved.id || saved._id?.toString();
-                const message = `Hi ${saved.customerName}, your appointment is confirmed for ${dateStr} at ${saved.timeSlot}. Service: ${saved.serviceType}. Booking Ref: ${ref}. If you need to reschedule, reply here or visit ${process.env.APP_URL || 'https://rebooted-repairs.co.uk'}/portal.`;
+                const message = `Hi ${saved.customerName}, your appointment is confirmed for ${dateStr} at ${saved.timeSlot}. Service: ${saved.serviceType}. Booking Ref: ${ref}. If you need to reschedule, reply here or visit ${customerPortalUrl}`;
                 await sendWasenderMessage(saved.contact, message);
                 console.log('Appointment WhatsApp confirmation sent via WasenderApi.');
             } catch (err) {
@@ -738,7 +760,7 @@ router.post('/appointments', (req, res, next) => req.body.serviceType === 'BLOCK
 
         res.status(201).json(saved);
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.status || 400).json({ message: err.message });
     }
 });
 
@@ -780,8 +802,13 @@ router.post('/webhooks/twilio', async (req, res) => {
     }
 });
 
-function normalizePhoneDigits(phone) {
-    return String(phone || '').replace(/[^0-9]/g, '');
+function normalizedPhone(value) {
+    // WhatsApp multi-device addresses may include a colon and device number.
+    const local = String(value || '').replace(/^whatsapp:/i, '').split('@')[0].split(':')[0];
+    let digits = local.replace(/[^0-9]/g, '');
+    if (digits.startsWith('00')) digits = digits.slice(2);
+    else if (digits.startsWith('0')) digits = '44' + digits.slice(1);
+    return /^\d{7,15}$/.test(digits) ? digits : '';
 }
 
 function findNestedValue(obj, keyPatterns) {
@@ -802,30 +829,19 @@ function findNestedValue(obj, keyPatterns) {
     return null;
 }
 
-async function findOrderByPhone(phone) {
-    const digits = normalizePhoneDigits(phone);
-    if (!digits) return null;
-    const orders = await Order.find({ phone: { $exists: true, $ne: null } });
-    return orders.find(order => {
-        const orderDigits = normalizePhoneDigits(order.phone);
-        if (!orderDigits) return false;
-        
-        if (orderDigits === digits || orderDigits.endsWith(digits) || digits.endsWith(orderDigits)) {
-            return true;
-        }
-
-        // Handle UK/International code mismatches (07123... vs 447123...) by comparing last 10 digits
-        if (orderDigits.length >= 10 && digits.length >= 10) {
-            return orderDigits.slice(-10) === digits.slice(-10);
-        }
-        
-        if (orderDigits.length >= 9 && digits.length >= 9) {
-            return orderDigits.slice(-9) === digits.slice(-9);
-        }
-
-        return false;
-    });
+async function findOrderByPhone(digits) {
+    const orders = await Order.find({ phone: { $exists: true, $ne: null } }).select('id phone').lean();
+    const matches = orders.filter(order => normalizedPhone(order.phone) === digits);
+    return matches.length === 1 ? matches[0] : null;
 }
+
+router.get('/admin/unmatched-replies', verifyToken, async (req, res) => {
+    try {
+        res.json(await UnmatchedReply.find().sort({ _id: -1 }).limit(50).select('phone text createdAt').lean());
+    } catch {
+        res.status(503).json({ message: 'Unable to load unmatched WhatsApp replies.' });
+    }
+});
 
 router.post('/webhooks/wasender', async (req, res) => {
     try {
@@ -847,11 +863,11 @@ router.post('/webhooks/wasender', async (req, res) => {
                 const key = msgs.key || {};
                 
                 // Ignore outgoing messages sent from the device
-                if (key.fromMe) {
+                if (key.fromMe || /@(g\.us|broadcast|newsletter)$/.test(key.remoteJid || '')) {
                     return res.status(200).json({ success: true, message: 'Ignored outgoing message' });
                 }
                 
-                rawPhone = key.cleanedParticipantPn || key.cleanedSenderPn || key.senderPn || key.remoteJid;
+                rawPhone = key.cleanedParticipantPn || key.cleanedSenderPn || key.senderPn || (key.remoteJid?.endsWith('@lid') ? null : key.remoteJid);
                 messageText = msgs.messageBody;
             }
         }
@@ -865,18 +881,27 @@ router.post('/webhooks/wasender', async (req, res) => {
         }
 
         if (!rawPhone || !messageText) {
-            console.warn('Wasender webhook: missing phone or message', { rawPhone, messageText, payload });
+            console.info('Wasender webhook ignored: missing sender or text');
             return res.status(200).json({ success: false, message: 'Missing phone or message in Wasender webhook payload' });
         }
 
-        const fromPhone = String(rawPhone).replace(/^whatsapp:/i, '').trim();
-        const order = await findOrderByPhone(fromPhone);
+        const phone = normalizedPhone(rawPhone);
+        if (!phone) return res.status(200).json({ success: false, message: 'No valid sender number' });
+        const messageId = payload.data?.messages?.key?.id;
+        const providerKey = typeof messageId === 'string' && messageId ? 'wasender:' + phone + ':' + messageId : undefined;
+        if (providerKey && await UnmatchedReply.exists({ providerKey })) return res.json({ success: true });
+        const order = await findOrderByPhone(phone);
         if (!order) {
-            console.warn('Wasender webhook: no matching order for', fromPhone);
-            return res.status(200).json({ success: false, message: 'Order not found for phone' });
+            const reply = { phone, text: String(messageText).trim() };
+            if (providerKey) {
+                await UnmatchedReply.init();
+                await UnmatchedReply.updateOne({ providerKey }, { $setOnInsert: reply }, { upsert: true });
+            } else await UnmatchedReply.create(reply);
+            return res.json({ success: true, message: 'Saved for staff review' });
         }
 
         const notification = {
+            clientId: providerKey,
             type: 'CUSTOMER_REPLY',
             text: String(messageText).trim(),
             timestamp: new Date().toISOString(),
@@ -884,15 +909,15 @@ router.post('/webhooks/wasender', async (req, res) => {
         };
 
         await Order.findOneAndUpdate(
-            { id: order.id },
+            { id: order.id, ...(providerKey && { 'notifications.clientId': { $ne: providerKey } }) },
             { $push: { notifications: notification }, $set: { hideFromChat: false, chatStatus: 'Open' } },
             { new: true }
         );
 
         res.json({ success: true });
     } catch (err) {
-        console.error('Error processing Wasender webhook:', err);
-        res.status(200).json({ success: false, message: err.message });
+        console.error('Wasender webhook storage failed', { errorType: err.name });
+        res.status(503).json({ success: false, message: 'Unable to save the reply. Retry delivery.' });
     }
 });
 
@@ -1088,11 +1113,10 @@ router.get('/customer/requests', verifyCustomerToken, async (req, res) => {
 // Create booking request (customer auth)
 router.post('/customer/bookings', verifyCustomerToken, async (req, res) => {
     try {
-        const saved = await saveBooking({ ...req.body, email: req.customer.email }, { BookingRequest, Appointment });
-        await notifyBooking(saved, 'received').catch(err => console.error('Booking receipt WhatsApp message failed:', err.message));
-        res.status(201).json(saved);
+        const saved = await saveBooking({ ...req.body, email: req.customer.email });
+        await finishBooking(req, res, saved);
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.status || 400).json({ message: err.message });
     }
 });
 
