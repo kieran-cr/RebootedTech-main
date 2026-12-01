@@ -1,3 +1,4 @@
+import { retryCheckout } from './connectionPool.js';
 import mongoose from 'mongoose';
 import Appointment from '../models/Appointment.js';
 import BookingRequest from '../models/BookingRequest.js';
@@ -86,6 +87,10 @@ function verifyRetry(previous, data) {
 
 export async function saveBooking(body) {
     const data = prepareBooking(body);
+    return retryCheckout(() => persistBooking(data));
+}
+
+async function persistBooking(data) {
     await BookingRequest.init();
     const save = async session => {
         const previous = await BookingRequest.findOne({ id: data.id }).session(session);

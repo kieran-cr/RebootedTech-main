@@ -398,3 +398,35 @@ test('approval recovers a transient pool checkout timeout and preserves the job 
     assert.equal(await Order.countDocuments(), 1);
     assert.equal(await Appointment.countDocuments(), 1);
 });
+
+test('public booking recovers a checkout error after a committed write using one reference and receipt', async t => {
+    configureWasender(t);
+    const transaction = mongoose.connection.transaction.bind(mongoose.connection);
+    const timeout = Object.assign(new Error('Timed out while checking out a connection from connection pool'), { name: 'MongoWaitQueueTimeoutError' });
+    t.mock.method(mongoose.connection, 'transaction', async (...args) => {
+        await transaction(...args);
+        throw timeout;
+    }, { times: 1 });
+    const originalFetch = globalThis.fetch;
+    let sends = 0;
+    t.mock.method(globalThis, 'fetch', (url, options) => {
+        if (String(url) !== process.env.WASENDER_API_URL) return originalFetch(url, options);
+        sends++;
+        return new Response('{}', { status: 201 });
+    });
+    const result = await call('/booking-requests', { ...booking, id: undefined, phone: '07700900000' }, null);
+    assert.equal(result.status, 201);
+    assert.equal(await BookingRequest.countDocuments(), 1);
+    assert.equal(sends, 1);
+});
+
+test('public and account booking forms get a retryable response when the pool stays busy', async t => {
+    const lookup = t.mock.method(BookingRequest, 'findOne', () => { throw new Error('Timed out while checking out a connection from connection pool'); });
+    for (const [path, token] of [['/booking-requests', null], ['/customer/bookings', customer]]) {
+        const response = await call(path, { ...booking, appointmentDate: undefined, appointmentSlot: undefined }, token);
+        assert.equal(response.status, 503);
+        assert.match((await response.json()).message, /retry from this form/i);
+    }
+    assert.equal(lookup.mock.callCount(), 4);
+    assert.equal(await BookingRequest.countDocuments(), 0);
+});

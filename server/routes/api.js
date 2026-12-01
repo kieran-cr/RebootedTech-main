@@ -1,3 +1,4 @@
+import { isCheckoutTimeout, retryCheckout } from '../services/connectionPool.js';
 import { sendWasenderMessage } from '../services/wasender.js';
 import { customerPortalUrl, notifyBooking, sendSMS } from '../services/bookingMessages.js';
 import { approveBookingOrder, shortenOrderReferences } from '../services/orderReferences.js';
@@ -417,20 +418,6 @@ router.get('/booking-requests', verifyToken, async (req, res) => {
     }
 });
 
-// A checkout timeout means the driver could not acquire a socket. Only retry
-// operations that are idempotent across partial progress and provider claims.
-function isCheckoutTimeout(error) {
-    return error?.name === 'MongoWaitQueueTimeoutError' || /timed out while checking out a connection/i.test(error?.message || '');
-}
-
-async function retryCheckout(operation) {
-    try { return await operation(); }
-    catch (error) {
-        if (!isCheckoutTimeout(error)) throw error;
-        return operation();
-    }
-}
-
 async function bookingDelivery(request, event) {
     try {
         return await retryCheckout(() => notifyBooking(request, event));
@@ -451,19 +438,22 @@ async function sendBookingReceipt(saved) {
     return result;
 }
 
-async function finishBooking(res, saved) {
-    if (saved.status === 'Pending' && !saved.decision && saved.phone) await sendBookingReceipt(saved);
-    res.status(201).json(saved);
-}
-
-router.post('/booking-requests', async (req, res) => {
+async function submitBooking(req, res) {
     try {
-        const saved = await saveBooking(req.body);
-        await finishBooking(res, saved);
+        const body = req.customer ? { ...req.body, email: req.customer.email } : req.body;
+        const saved = await saveBooking(body);
+        if (saved.status === 'Pending' && !saved.decision && saved.phone) await sendBookingReceipt(saved);
+        res.status(201).json(saved);
     } catch (err) {
+        if (isCheckoutTimeout(err)) {
+            console.error('Booking submission exhausted database checkout retries', { errorType: err.name });
+            return res.status(503).json({ message: 'We could not confirm your booking. Your details are still here. Please retry from this form.' });
+        }
         res.status(err.status || 400).json({ message: err.message });
     }
-});
+}
+
+router.post('/booking-requests', submitBooking);
 
 const pendingApprovalNotice = { state: 'unconfirmed', message: 'Booking approved. WhatsApp delivery has not been verified.' };
 
@@ -1147,14 +1137,7 @@ router.get('/customer/requests', verifyCustomerToken, async (req, res) => {
 });
 
 // Create booking request (customer auth)
-router.post('/customer/bookings', verifyCustomerToken, async (req, res) => {
-    try {
-        const saved = await saveBooking({ ...req.body, email: req.customer.email });
-        await finishBooking(res, saved);
-    } catch (err) {
-        res.status(err.status || 400).json({ message: err.message });
-    }
-});
+router.post('/customer/bookings', verifyCustomerToken, submitBooking);
 
 // Customer reply on a job
 router.post('/customer/jobs/:id/reply', verifyCustomerToken, async (req, res) => {
