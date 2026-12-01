@@ -191,16 +191,6 @@ const AdminDashboard = ({
         isLoading ? <span className="animate-spin" style={{ marginLeft: '1rem', fontSize: '1.2rem' }}>⏳</span> : null
     );
 
-    React.useEffect(() => {
-        if (activeTab !== 'chat' || typeof onRefresh !== 'function') return;
-
-        const refreshInterval = setInterval(() => {
-            onRefresh();
-        }, 15000);
-
-        return () => clearInterval(refreshInterval);
-    }, [selectedOrderId, activeTab, onRefresh]);
-
     const popularDevices = {
         Phone: {
             Apple: ['iPhone 17 Pro Max', 'iPhone 17 Pro', 'iPhone 17 Plus', 'iPhone 17', 'iPhone 16 Pro Max', 'iPhone 16 Pro', 'iPhone 16 Plus', 'iPhone 16', 'iPhone 15 Pro Max', 'iPhone 15 Pro', 'iPhone 15', 'iPhone 14 Pro Max', 'iPhone 14', 'iPhone 13', 'iPhone 12', 'iPhone SE (2022)'],
@@ -483,7 +473,7 @@ const AdminDashboard = ({
                             {getTimeGreeting()}, {user?.displayName || 'Admin'}
                             <LoadingIndicator />
                         </h1>
-                        <p className="admin-sync" role="status">{isLoading ? 'Refreshing workspace…' : lastSynced ? `Updated ${lastSynced.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · Refreshes every 30 seconds` : 'Connecting to workspace…'}</p>
+                        <p className="admin-sync" role="status">{isLoading ? 'Refreshing workspace…' : lastSynced ? `Updated ${lastSynced.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · Refreshes every 10 minutes` : 'Connecting to workspace…'}</p>
                     </div>
                 </div>
                 <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
